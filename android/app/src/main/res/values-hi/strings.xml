@@ -38,7 +38,6 @@
     <string name="stage_passed">तैयार</string>
     <string name="stage_refunded">रिफ़ंड हुआ</string>
     <string name="stage_cancelled">रद्द</string>
-    <string name="stage_percent">%1$s, %2$d%%</string>
     <string name="how_title">यह कैसे चलता है</string>
     <string name="task_tickets">सपोर्ट टिकट छाँटना (हिंग्लिश)</string>
     <string name="task_invoices">इनवॉइस पढ़ना</string>

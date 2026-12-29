@@ -55,12 +55,6 @@ fun stage(job: Job): String = stringResource(when (job.stage) {
     else -> R.string.stage_cancelled
 })
 
-@Composable
-private fun progress(job: Job): String {
-    val part = job.part
-    return if (job.running && part != null) stringResource(R.string.stage_percent, stage(job), Math.round(part * 100)) else stage(job)
-}
-
 // ---------------------------------------------------------------- models and jobs
 
 /** What trains now, big and saffron, and under it what is finished. Without an account this tab is the sign-in itself. */
@@ -139,7 +133,7 @@ fun JobPage(account: Account, trail: Trail, id: String) {
         Band(Modifier.padding(vertical = 20.dp).fillMaxWidth().height(162.dp), part = if (now.stage == "refunded" || now.stage == "cancelled") 0f else now.part ?: 0.12f, moving = now.running, thickness = 0.20f)
         Problem(error)
         Moments(now)
-        if (now.floor != null) Note(if (now.score != null) stringResource(if (now.passed == true) R.string.bar_passed else R.string.bar_missed, percent(now.floor)) else stringResource(R.string.bar_needed, percent(now.floor)), top = 28.dp)
+        if (now.floor != null && now.score == null) Note(stringResource(R.string.bar_needed, percent(now.floor)), top = 28.dp)
 
         if (now.ready) {
             Spacer(Modifier.height(24.dp))
@@ -187,7 +181,8 @@ private fun Moments(job: Job) {
     }
     Step(stringResource(R.string.stage_checking), moment(2), end = job.toCheck?.takeIf { at == 2 }?.let { stringResource(R.string.of, job.checked ?: 0, it) }) { if (at == 2) Under(stringResource(R.string.lead_checking)) }
     Step(if (failed) stage(job) else stringResource(R.string.stage_passed), moment(3), last = true) {
-        if (at == 3) Under(stringResource(when (job.stage) { "passed" -> R.string.lead_passed; "refunded" -> R.string.lead_refunded; else -> R.string.lead_cancelled }))
+        if (at == 3 && job.score != null && job.floor != null) Under(stringResource(if (job.passed == true) R.string.bar_passed else R.string.bar_missed, percent(job.floor)))
+        if (at == 3 && (job.stage != "passed" || job.score == null)) Under(stringResource(when (job.stage) { "passed" -> R.string.lead_passed; "refunded" -> R.string.lead_refunded; else -> R.string.lead_cancelled }))
     }
 }
 

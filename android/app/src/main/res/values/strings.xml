@@ -39,7 +39,6 @@
     <string name="stage_passed">Ready</string>
     <string name="stage_refunded">Refunded</string>
     <string name="stage_cancelled">Cancelled</string>
-    <string name="stage_percent">%1$s, %2$d%%</string>
     <string name="how_title">How it works</string>
     <string name="task_tickets">Sort support tickets (Hinglish)</string>
     <string name="task_invoices">Read invoices</string>

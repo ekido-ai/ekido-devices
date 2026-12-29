@@ -127,10 +127,13 @@ fun Train(account: Account, trail: Trail) {
             Spacer(Modifier.height(6.dp))
             asked.forEach { Item(it.text, taskName(it.task, null), it.answer.lineSequence().first().take(14), look.ink) }
         }
-        Heading(stringResource(R.string.live_jobs), top = 20.dp)
-        Spacer(Modifier.height(6.dp))
-        Item(stringResource(R.string.task_products), stringResource(R.string.job_29), "47/60", look.ink, onClick = { trail.go("story") })
-        Item(stringResource(R.string.task_reviews), stringResource(R.string.job_27), "76/100", look.soft)
+        // Someone with jobs of their own has those under Models.
+        if (account.jobs.isNullOrEmpty()) {
+            Heading(stringResource(R.string.live_jobs), top = 20.dp)
+            Spacer(Modifier.height(6.dp))
+            Item(stringResource(R.string.task_products), stringResource(R.string.job_29), "47/60", look.ink, onClick = { trail.go("story") })
+            Item(stringResource(R.string.task_reviews), stringResource(R.string.job_27), "76/100", look.soft)
+        }
         Spacer(Modifier.height(20.dp))
     }
 }
