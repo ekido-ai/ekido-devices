@@ -8,6 +8,7 @@ import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } f
 import { pathToFileURL } from "node:url";
 
 const PIECE_ROWS = 16;
+const MOST_PIECES = 16; // in one phone's hands
 const PAY = 250; // thousandths of a paisa for a row
 const ED25519 = Buffer.from("302a300506032b6570032100", "hex"); // what DER puts in front of the 32 key bytes
 
@@ -19,7 +20,7 @@ class Refused extends Error {
 }
 
 export function createPhones({ prompts, model, invite = "test-invite", log = () => {}, known = {}, remember = () => {} }) {
-  const newDevice = (key) => ({ key, rows: 0, pieces: 0, piece: null });
+  const newDevice = (key) => ({ key, rows: 0, pieces: 0, hands: new Map(), done: new Set() });
   const devices = new Map(Object.entries(known).map(([id, key]) => [id, newDevice(key)]));
   const nonces = new Set();
   const waiting = [];
@@ -65,30 +66,36 @@ export function createPhones({ prompts, model, invite = "test-invite", log = () 
     if (request.url === "/v1/work/lease") {
       const { charging, unmetered, battery_temp_dc: warmth } = data.condition;
       if (!charging || !unmetered || warmth >= 400) throw new Refused(409, "NOT_ALLOWED_NOW");
-      if (!device.piece) {
-        device.piece = waiting.shift() ?? null;
-        if (!device.piece) return [204];
-        device.piece.lease++;
+      // A piece the phone doesn't name was lost on the way: it gets the same one again.
+      let piece = [...device.hands.values()].find((each) => !(data.held ?? []).includes(each.id));
+      if (!piece) {
+        if (device.hands.size >= MOST_PIECES || !waiting.length) return [204];
+        piece = waiting.shift();
+        piece.lease++;
+        device.hands.set(piece.id, piece);
       }
       return [200, {
-        piece_id: device.piece.id, lease: device.piece.lease, kind: "bulk", label: "Writing product descriptions", deadline_seconds: 600, max_tokens: 128,
-        model: { sha256: model.sha256, bytes: model.bytes, url: model.url }, rows: device.piece.prompts.map((prompt, index) => ({ index, prompt })),
+        piece_id: piece.id, lease: piece.lease, kind: "bulk", label: "Writing product descriptions", deadline_seconds: 600, max_tokens: 128,
+        model: { sha256: model.sha256, bytes: model.bytes, url: model.url }, rows: piece.prompts.map((prompt, index) => ({ index, prompt })),
       }];
     }
-    const [, piece, action] = /^\/v1\/work\/([0-9a-f-]+)\/(result|release)$/.exec(request.url) ?? [];
-    if (!piece) throw new Refused(404, "NOT_FOUND");
-    if (device.last === piece && action === "result") return [200, { accepted: true }];
-    if (device.piece?.id !== piece || device.piece.lease !== data.lease) throw new Refused(409, "LEASE_ENDED");
+    const [, pieceId, action] = /^\/v1\/work\/([0-9a-f-]+)\/(result|release)$/.exec(request.url) ?? [];
+    if (!pieceId) throw new Refused(404, "NOT_FOUND");
+    if (device.done.has(pieceId) && action === "result") return [200, { accepted: true }];
+    const piece = device.hands.get(pieceId);
+    if (piece?.lease !== data.lease) throw new Refused(409, "LEASE_ENDED");
     if (action === "release") {
-      waiting.unshift(device.piece);
-      device.piece = null;
+      waiting.unshift(piece);
+      device.hands.delete(pieceId);
       log("released", data.reason);
       return [204];
     }
     if (data.answers.length !== PIECE_ROWS || data.answers.some((row, i) => row.index !== i || row.tokens > 128)) throw new Refused(422, "RESULT_INVALID");
     const tokens = data.answers.reduce((sum, row) => sum + row.tokens, 0);
     log("done", `${tokens} tokens in ${data.milliseconds} ms, ${data.condition.battery_temp_dc / 10} C, ${data.condition.battery_percent}%`, JSON.stringify(data.answers[0].text.slice(0, 100)));
-    Object.assign(device, { rows: device.rows + PIECE_ROWS, pieces: device.pieces + 1, piece: null, last: piece });
+    device.hands.delete(pieceId);
+    device.done.add(pieceId);
+    Object.assign(device, { rows: device.rows + PIECE_ROWS, pieces: device.pieces + 1 });
     return [200, { accepted: true }];
   }
 

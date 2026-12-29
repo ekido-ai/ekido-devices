@@ -7,8 +7,8 @@ import { createPhones } from "./phones.mjs";
 const model = { path: import.meta.filename, sha256: "0".repeat(64), bytes: 100, url: "http://127.0.0.1:8030/model.gguf" };
 const condition = { charging: true, unmetered: true, battery_percent: 60, battery_temp_dc: 330 };
 
-async function phone(t) {
-  const server = createPhones({ prompts: Array.from({ length: 16 }, (_, i) => `row ${i}`), model }).listen(0, "127.0.0.1");
+async function phone(t, rows = 16) {
+  const server = createPhones({ prompts: Array.from({ length: rows }, (_, i) => `row ${i}`), model }).listen(0, "127.0.0.1");
   t.after(() => server.close());
   await once(server, "listening");
   const keys = generateKeyPairSync("ed25519");
@@ -46,6 +46,15 @@ test("a released piece comes back with a new lease number", async (t) => {
   assert.equal((await call("POST", `/v1/work/${first.piece_id}/release`, { lease: first.lease, reason: "paused" })).status, 204);
   const second = (await call("POST", "/v1/work/lease", { condition, models: [] })).body;
   assert.deepEqual([second.piece_id, second.lease], [first.piece_id, first.lease + 1]);
+});
+
+test("a phone that names what it holds gets more, up to 16 pieces, and otherwise the same one", async (t) => {
+  const call = await phone(t, 18 * 16);
+  const held = [];
+  for (let i = 0; i < 16; i++) held.push((await call("POST", "/v1/work/lease", { condition, models: [], held })).body.piece_id);
+  assert.equal(new Set(held).size, 16);
+  assert.equal((await call("POST", "/v1/work/lease", { condition, models: [], held })).status, 204);
+  assert.equal((await call("POST", "/v1/work/lease", { condition, models: [], held: held.slice(1) })).body.piece_id, held[0]);
 });
 
 test("a wrong signature and a warm phone are refused", async (t) => {
