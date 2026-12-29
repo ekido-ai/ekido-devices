@@ -195,14 +195,14 @@ mod tests {
         );
         let weak = B64.encode([0u8; 32]);
         assert_eq!(parse_public_key(&weak), Err(Refused::BadKey));
-        let nonce = Signed {
-            nonce: "x\ny".into(),
-            ..s.clone()
-        };
-        assert_eq!(
-            verify(&me.public_key(), "POST", PATH, &nonce, b"{}", NOW),
-            Err(Refused::BadNonce)
-        );
+        // One that is too short, and one of the right length with a line break in it.
+        for nonce in [s.nonce[1..].to_string(), format!("{}\n", &s.nonce[1..])] {
+            let changed = Signed { nonce, ..s.clone() };
+            assert_eq!(
+                verify(&me.public_key(), "POST", PATH, &changed, b"{}", NOW),
+                Err(Refused::BadNonce)
+            );
+        }
         let signature = Signed {
             signature: "AA==".into(),
             ..s
