@@ -1,0 +1,16 @@
+[package]
+name = "ekido-devices-core"
+description = "What the server, the Android app and the Windows app share: signing, messages and file checks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.22"
+ed25519-dalek = "2"
+getrandom = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

@@ -1,0 +1,12 @@
+body {
+  margin: 0;
+  padding: 40px 32px;
+  background: #131e29;
+  color: #fff;
+  font: 500 18px/1.5 Satoshi, "Segoe UI", sans-serif;
+}
+h1 {
+  margin: 0 0 16px;
+  font-size: 40px;
+  letter-spacing: -0.03em;
+}
