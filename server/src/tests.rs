@@ -328,7 +328,9 @@ async fn a_lost_answer_costs_nothing_and_pays_once() {
 #[actix_web::test]
 async fn a_fast_phone_holds_up_to_16_pieces_and_each_is_paid_once() {
     let (app, store) = service!();
-    start(&app, &store, 20 * 16, 1).await;
+    for _ in 0..4 {
+        start(&app, &store, 5 * 16, 1).await;
+    }
     let phone = Phone::join(&app).await;
     let ask = |held: Vec<Value>| json!({"condition": condition(), "models": [], "held": held});
     let (mut pieces, mut held, mut last) = (vec![], vec![], 0);
