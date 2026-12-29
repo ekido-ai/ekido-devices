@@ -50,7 +50,11 @@ CREATE TABLE IF NOT EXISTS attempts (
     device_id uuid NOT NULL REFERENCES devices (id),
     state text NOT NULL DEFAULT 'leased' CHECK (state IN ('leased', 'returned', 'accepted', 'rejected', 'released', 'expired')),
     deadline timestamptz NOT NULL,
-    result jsonb,
+    -- Exactly what the phone sent and how it signed it, so its signature can still be checked later.
+    body text,
+    signed_at bigint,
+    nonce text,
+    signature text,
     reason text,
     milli_paise bigint NOT NULL DEFAULT 0,
     finished_at timestamptz,

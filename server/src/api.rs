@@ -55,6 +55,7 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
                 .route("/runs", web::post().to(add_run))
                 .route("/runs/{id}", web::get().to(run))
                 .route("/runs/{id}/answers", web::get().to(answers))
+                .route("/runs/{id}/proof", web::get().to(proof))
                 .route("/runs/{id}/cancel", web::post().to(cancel)),
         )
         .default_service(web::to(|| async { Answer::Err(ApiError::not_found()) }));
@@ -86,7 +87,7 @@ fn header<'a>(req: &'a HttpRequest, name: &str) -> Result<&'a str, ApiError> {
         .ok_or_else(bad_signature)
 }
 
-fn check_signature(req: &HttpRequest, body: &[u8], key: &str) -> Result<String, ApiError> {
+fn check_signature(req: &HttpRequest, body: &[u8], key: &str) -> Result<Signed, ApiError> {
     let signed = Signed {
         time: header(req, HEADER_TIME)?
             .parse()
@@ -103,15 +104,20 @@ fn check_signature(req: &HttpRequest, body: &[u8], key: &str) -> Result<String, 
         .map_or(0, |d| d.as_secs() as i64);
     verify(key, req.method().as_str(), req.path(), &signed, body, now)
         .map_err(|_: Refused| bad_signature())?;
-    Ok(signed.nonce)
+    Ok(signed)
 }
 
 /// The device that made this request, once it is proven.
 async fn signed_in(req: &HttpRequest, body: &[u8], store: &Store) -> Result<Uuid, ApiError> {
+    Ok(proven(req, body, store).await?.0)
+}
+
+/// The same, with the signature, for a request that is kept as evidence.
+async fn proven(req: &HttpRequest, body: &[u8], store: &Store) -> Result<(Uuid, Signed), ApiError> {
     let id = Uuid::parse_str(header(req, HEADER_DEVICE)?).map_err(|_| bad_signature())?;
     let (key, blocked) = store.device(id).await?.ok_or_else(bad_signature)?;
-    let nonce = check_signature(req, body, &key)?;
-    if !store.first_time(id, &nonce).await? {
+    let signed = check_signature(req, body, &key)?;
+    if !store.first_time(id, &signed.nonce).await? {
         return Err(bad_signature());
     }
     if blocked {
@@ -121,7 +127,7 @@ async fn signed_in(req: &HttpRequest, body: &[u8], store: &Store) -> Result<Uuid
             "This device can't take part any more.",
         ));
     }
-    Ok(id)
+    Ok((id, signed))
 }
 
 fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
@@ -199,9 +205,14 @@ async fn result(
     piece: web::Path<Uuid>,
     state: web::Data<State>,
 ) -> Answer {
-    let device = signed_in(&req, &body, &state.store).await?;
+    let (device, signed) = proven(&req, &body, &state.store).await?;
     let answers: PieceResult = parse(&body)?;
-    state.store.finish(device, *piece, &answers).await?;
+    let text = std::str::from_utf8(&body)
+        .map_err(|_| ApiError::new(422, "REQUEST_INVALID", "The request isn't valid UTF-8."))?;
+    state
+        .store
+        .finish(device, *piece, &answers, text, &signed)
+        .await?;
     Ok(HttpResponse::Ok().json(serde_json::json!({"accepted": true})))
 }
 
@@ -306,6 +317,11 @@ async fn answers(
         .map(|(index, answer)| serde_json::json!({"index": index, "answer": answer}))
         .collect();
     Ok(HttpResponse::Ok().json(serde_json::json!({"answers": rows})))
+}
+
+async fn proof(req: HttpRequest, id: web::Path<Uuid>, state: web::Data<State>) -> Answer {
+    internal(&req, &state)?;
+    Ok(HttpResponse::Ok().json(state.store.proof(*id).await?))
 }
 
 async fn cancel(req: HttpRequest, id: web::Path<Uuid>, state: web::Data<State>) -> Answer {

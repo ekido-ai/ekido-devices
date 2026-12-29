@@ -1,9 +1,13 @@
 //! Everything the service remembers, in its own Postgres schema.
 
+use std::collections::BTreeMap;
+
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Transaction};
 use ekido_devices_core::{
     files::{hex, sha256_hex},
     messages::{Earned, Join, Kind, Me, Model, Piece, PieceResult, Platform, Release, Row},
+    proof::{terms_hash, verdict_hash, Receipt},
+    signing::Signed,
 };
 use serde::{Deserialize, Serialize};
 use tokio_postgres::{types::Json, NoTls};
@@ -54,6 +58,17 @@ pub struct DeviceView {
     pub seconds_since_seen: i64,
     pub rows_accepted: i64,
     pub copies_rejected: i64,
+}
+
+/// What the Coordinator needs to put a finished run on the chain, and what anyone needs to check it again.
+#[derive(Debug, Serialize)]
+pub struct RunProof {
+    pub run_id: Uuid,
+    pub terms_hash: String,
+    pub verdict_hash: String,
+    /// What each device earned in this run, in thousandths of a paisa.
+    pub milli_paise: BTreeMap<String, u64>,
+    pub receipts: Vec<Receipt>,
 }
 
 fn random<const N: usize>() -> Result<[u8; N]> {
@@ -356,6 +371,85 @@ impl Store {
         Ok(all.take(limit as usize).collect())
     }
 
+    /// The same answer every time: a finished run doesn't change.
+    pub async fn proof(&self, id: Uuid) -> Result<RunProof> {
+        let client = self.pool.get().await?;
+        let run = client
+            .query_opt(
+                "SELECT status, model, max_tokens FROM runs WHERE id = $1",
+                &[&id],
+            )
+            .await?
+            .ok_or_else(ApiError::not_found)?;
+        if run.get::<_, &str>(0) != "done" {
+            return Err(ApiError::new(
+                409,
+                "RUN_NOT_DONE",
+                "A run has a proof when every row is done.",
+            ));
+        }
+        let (Json(model), max_tokens): (Json<Model>, i32) = (run.get(1), run.get(2));
+        let (mut prompts, mut answers) = (Vec::new(), Vec::new());
+        for piece in client
+            .query(
+                "SELECT prompts, answers FROM pieces WHERE run_id = $1 ORDER BY seq",
+                &[&id],
+            )
+            .await?
+        {
+            let (Json(asked), Json(got)): (Json<Vec<String>>, Json<Vec<String>>) =
+                (piece.get(0), piece.get(1));
+            prompts.extend(asked);
+            answers.extend(got);
+        }
+        let receipts: Vec<Receipt> = client.query(
+            "SELECT a.device_id, d.public_key, a.piece_id, a.signed_at, a.nonce, a.signature, a.body, a.state = 'accepted', a.milli_paise \
+             FROM attempts a JOIN pieces p ON p.id = a.piece_id JOIN devices d ON d.id = a.device_id \
+             WHERE p.run_id = $1 AND a.state IN ('accepted', 'rejected') ORDER BY p.seq, a.lease",
+            &[&id],
+        ).await?.iter().map(|r| Receipt {
+            device_id: r.get::<_, Uuid>(0).to_string(),
+            public_key: r.get(1),
+            piece_id: r.get::<_, Uuid>(2).to_string(),
+            time: r.get(3),
+            nonce: r.get(4),
+            signature: r.get(5),
+            body_sha256: sha256_hex(r.get::<_, &str>(6).as_bytes()),
+            accepted: r.get(7),
+            milli_paise: r.get::<_, i64>(8) as u64,
+        }).collect();
+        // Never hand on a proof that wouldn't hold.
+        if let Some(bad) = receipts.iter().find(|r| r.check().is_err()) {
+            tracing::error!(run = %id, piece = %bad.piece_id, "a kept signature doesn't match any more");
+            return Err(ApiError::new(
+                409,
+                "PROOF_BROKEN",
+                "A kept result doesn't match its signature.",
+            ));
+        }
+        let mut milli_paise = BTreeMap::new();
+        for r in receipts.iter().filter(|r| r.accepted) {
+            *milli_paise.entry(r.device_id.clone()).or_default() += r.milli_paise;
+        }
+        Ok(RunProof {
+            run_id: id,
+            terms_hash: terms_hash(
+                &id.to_string(),
+                &model.sha256,
+                max_tokens as u32,
+                MILLI_PAISE_PER_ROW as u64,
+                prompts.iter().map(String::as_str),
+            ),
+            verdict_hash: verdict_hash(
+                &id.to_string(),
+                &receipts,
+                answers.iter().map(String::as_str),
+            ),
+            milli_paise,
+            receipts,
+        })
+    }
+
     pub async fn cancel(&self, id: Uuid) -> Result<()> {
         let mut client = self.pool.get().await?;
         let tx = client.transaction().await?;
@@ -426,7 +520,15 @@ impl Store {
     }
 
     /// Takes the answers, and settles the piece when enough copies are in. Each accepted copy is paid once, here and nowhere else.
-    pub async fn finish(&self, device: Uuid, piece: Uuid, body: &PieceResult) -> Result<()> {
+    /// `text` is the request as it was signed; it is kept so the signature can be checked again.
+    pub async fn finish(
+        &self,
+        device: Uuid,
+        piece: Uuid,
+        body: &PieceResult,
+        text: &str,
+        signed: &Signed,
+    ) -> Result<()> {
         let mut client = self.pool.get().await?;
         let tx = client.transaction().await?;
         lock(&tx).await?;
@@ -458,11 +560,11 @@ impl Store {
             ));
         }
         tx.execute(
-            "UPDATE attempts SET state = 'returned', result = $1, finished_at = now() WHERE piece_id = $2 AND lease = $3",
-            &[&Json(body), &piece, &(body.lease as i32)],
+            "UPDATE attempts SET state = 'returned', body = $1, signed_at = $2, nonce = $3, signature = $4, finished_at = now() WHERE piece_id = $5 AND lease = $6",
+            &[&text, &signed.time, &signed.nonce, &signed.signature, &piece, &(body.lease as i32)],
         ).await?;
 
-        let back = tx.query("SELECT lease, result FROM attempts WHERE piece_id = $1 AND state = 'returned' ORDER BY lease", &[&piece]).await?;
+        let back = tx.query("SELECT lease, body::jsonb FROM attempts WHERE piece_id = $1 AND state = 'returned' ORDER BY lease", &[&piece]).await?;
         let copies: Vec<Vec<String>> = back
             .iter()
             .map(|r| {

@@ -11,6 +11,7 @@ to the outside. Every call carries `X-Internal-Token`. A wrong or missing token 
 | `POST /internal/runs` | `run_id`, `label`, `model`, `max_tokens`, `prompts` | 200, the run. Sending the same `run_id` twice gives one run |
 | `GET /internal/runs/{id}` | | 200 `{"run_id", "status", "rows_total", "rows_done", "error"}` |
 | `GET /internal/runs/{id}/answers?limit=` | | 200 `{"answers": [{"index", "answer"}]}`, in order, finished rows only |
+| `GET /internal/runs/{id}/proof` | | 200, what the Coordinator needs to put a finished run on the chain. 409 `RUN_NOT_DONE` before that |
 | `POST /internal/runs/{id}/cancel` | | 200, the run. Finished rows are kept |
 
 - **Statuses:** `running`, then `done`, `failed` or `cancelled`. A run that isn't finished after 24 hours fails.
@@ -19,6 +20,19 @@ to the outside. Every call carries `X-Internal-Token`. A wrong or missing token 
 - **Only sample rows:** the service has a list with the SHA-256 of every prompt that may go to a phone. One prompt outside the list refuses the whole
   run with `NOT_SAMPLE_DATA`, and nothing of it is kept.
 - **Money:** the service counts what each phone earned. The Platform keeps the ledger.
+
+## The proof of a run
+
+Every answer a phone sends is signed, and the service keeps exactly what was signed. For a finished run it gives:
+
+- `terms_hash`: the run, the model, the limits, the pay for a row and the SHA-256 of every prompt. All fixed before a phone starts.
+- `verdict_hash`: every copy that was compared, with its phone's signature and whether it counted, and the SHA-256 of every answer.
+- `milli_paise`: what each device earned in this run, in thousandths of a paisa.
+- `receipts`: the signatures themselves. Anyone who holds them can check them without our database.
+
+The texts behind both hashes are in [`core/src/proof.rs`](../../core/src/proof.rs). Only hashes are meant for the chain: never a row, an answer or a
+device. The receipts name devices, so they stay with us and the phone they belong to. If a kept answer no longer matches its signature, the route
+answers 409 `PROOF_BROKEN` and gives no proof. **Nothing puts these on the chain yet.**
 
 ## Settings
 
