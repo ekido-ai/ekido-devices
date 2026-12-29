@@ -53,7 +53,7 @@ jobs:
       EKIDO_DEVICES_INTERNAL_TOKEN: ci-only-ci-only-ci-only-ci-only-ci-only
       EKIDO_DEVICES_SAMPLES: samples.txt
       DEVICES_URL: http://127.0.0.1:8030
-      PYTHONPATH: platform
+      PYTHONPATH: platform:coordinator:coordinator/tests
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,15 +61,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ekido-ai/ekido-platform
-          ref: main
+          ref: feat/bulk-run-proofs
           path: platform
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ekido-ai/ekido-coordinator
+          ref: feat/bulk-run-proofs
+          path: coordinator
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: pip install -q "sqlalchemy>=2" "fastapi>=0.115" httpx "fpdf2>=2.8,<3" pydantic-settings websockets eth-account web3 "redis==6.4.0" cryptography "ekido-core @ git+https://github.com/ekido-ai/ekido-core@v0.4.7#subdirectory=packages/ekido_core"
+      - run: pip install -q "sqlalchemy>=2" "fastapi>=0.115" httpx "fpdf2>=2.8,<3" pydantic-settings websockets "uvicorn>=0.30" eth-account web3 "redis==6.4.0" cryptography "ekido-core @ git+https://github.com/ekido-ai/ekido-core@v0.4.7#subdirectory=packages/ekido_core"
       - run: cargo build --locked -p ekido-devices
       - name: One bulk run, start to end
         run: |
