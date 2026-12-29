@@ -48,11 +48,14 @@ After a 204 the app waits: 30 seconds, then longer each time, up to 10 minutes.
 - **It is small:** a few rows, seconds to a couple of minutes.
 - **It has a deadline.** After that it goes to another phone, with a new `lease` number. A late result with the old number gets 409 and earns nothing.
 - **Sending the same result twice is safe:** the second time gets the same answer and is not paid again. Asking for work twice is safe too: a phone
-  holds one piece at a time and gets the same one.
+  gets the same piece again.
+- **A fast phone may hold up to 16 pieces.** It names the ones it has in `held` and gets one more, or 204. A piece it holds but doesn't name was lost on
+  the way, and it gets that one again. Each piece keeps its own deadline, result and pay.
 - **Every row must be answered,** in the order given, within `max_tokens`. Otherwise the result is refused.
 - **The model is checked** against `bytes` and `sha256` before it is loaded.
 - **About one piece in five is done twice,** by phones that aren't told. If the two don't agree, a third decides, and
-  the odd one out earns nothing.
+  the odd one out earns nothing. Short answers must be the same in half of the rows. Long ones are worded differently by different chips, so they must
+  share enough of their words.
 - **Money:** 250 paise for 1,000 short rows, in test money, for each accepted piece.
 
 ## When the phone stops

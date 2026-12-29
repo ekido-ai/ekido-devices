@@ -50,6 +50,9 @@ pub struct LeaseRequest {
     pub condition: Condition,
     /// SHA-256 of the model files already on the device. The server prefers work that needs no download.
     pub models: Vec<String>,
+    /// The pieces already in the phone's hands, when it wants one more. A phone with a fast chip answers many rows at once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +180,7 @@ mod tests {
         let good = serde_json::to_value(LeaseRequest {
             condition: condition(),
             models: vec![],
+            held: vec![],
         })
         .unwrap();
         assert!(serde_json::from_value::<LeaseRequest>(good.clone()).is_ok());
