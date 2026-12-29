@@ -232,10 +232,10 @@ fun Item(title: String, under: String? = null, end: String? = null, endColor: Co
 
 /** The main button of a screen is saffron: touching it sets something moving. The others ([strong] = false) are quiet blocks. */
 @Composable
-fun Big(label: String, modifier: Modifier = Modifier, busy: Boolean = false, enabled: Boolean = true, strong: Boolean = true, danger: Boolean = false, onClick: () -> Unit) {
+fun Big(label: String, modifier: Modifier = Modifier, busy: Boolean = false, enabled: Boolean = true, strong: Boolean = true, danger: Boolean = false, light: Boolean = false, onClick: () -> Unit) {
     val on = enabled && !busy
-    val fill = when { !on || !strong -> look.raised; danger -> look.bad; else -> look.saffron }
-    val text = when { !on -> look.soft; !strong -> if (danger) look.bad else look.ink; danger -> look.paper; else -> OnSaffron }
+    val fill = when { !on || !strong -> look.raised; danger -> look.bad; light -> look.ink; else -> look.saffron }
+    val text = when { !on -> look.soft; !strong -> if (danger) look.bad else look.ink; danger || light -> look.paper; else -> OnSaffron }
     Key(onClick, modifier.padding(horizontal = 16.dp).fillMaxWidth(), on, fill) {
         Row(Modifier.padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             if (busy) { CircularProgressIndicator(Modifier.size(20.dp), look.soft, 2.dp); Spacer(Modifier.width(12.dp)) }

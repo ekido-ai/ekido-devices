@@ -20,6 +20,8 @@ object Engine {
     /** How many rows to answer together. */
     @JvmStatic external fun rows(model: Long): Int
     @JvmStatic external fun run(model: Long, prompts: Array<ByteArray>, maxTokens: Int, tokens: IntArray): Array<ByteArray>?
+    /** How many tokens the running call has written. Through [Live.written], which knows whether the model is still open. */
+    @JvmStatic external fun written(model: Long): Int
     @JvmStatic external fun stop(stop: Boolean)
     @JvmStatic external fun free(model: Long)
 }

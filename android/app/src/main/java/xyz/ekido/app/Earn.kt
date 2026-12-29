@@ -76,13 +76,15 @@ fun rememberPhone(store: Store): Phone {
 fun milli(milliPaise: Long): String = String.format(Locale.ENGLISH, "₹%d.%02d", milliPaise / 100_000, milliPaise % 100_000 / 1_000)
 
 /** What the phone has to be for work to start. Read from the phone itself, so the screen can show what is missing. */
-private data class Ready(val charger: Boolean, val wifi: Boolean, val cool: Boolean)
+private data class Ready(val charger: Boolean, val wifi: Boolean, val degrees: Int, val percent: Int) { val cool get() = degrees < 40 }
 
 private fun ready(context: Context): Ready {
     val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     val net = context.getSystemService(ConnectivityManager::class.java)
-    return Ready((battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0, net.activeNetwork != null && !net.isActiveNetworkMetered, (battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) < 400)
+    return Ready((battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0, net.activeNetwork != null && !net.isActiveNetworkMetered, (battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10, battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) ?: 0)
 }
+
+private fun rows(phone: Phone): Long = phone.me?.today?.rows ?: 0
 
 /** The phone's own side of Ekido: today's money, one button, and what is missing when it can't work. While it works, all of it is saffron. */
 @Composable
@@ -93,13 +95,16 @@ fun Earn(store: Store, phone: Phone, live: Boolean, joined: () -> Unit) {
     var paused by remember { mutableStateOf(store.paused) }
     var ready by remember { mutableStateOf(ready(context)) }
     While(Unit, 2) { ready = ready(context); true }
+    val speed = rememberSpeed(live)
+    val rounds = remember(rows(phone)) { rounds(context) }
+    val best = rounds.maxOfOrNull { it.speed } ?: 0f
     val now = if (paused) Now(Step.PAUSED) else phone.now
     val out = now.step == Step.BLOCKED || now.step == Step.TOO_OLD
     val ink = if (live) OnSaffron else look.ink
     val soft = if (live) OnSaffron else look.soft
     val block = if (live) OnSaffron.copy(alpha = 0.12f) else look.raised
     val today = milli(phone.me?.today?.milliPaise ?: 0)
-    val rows = phone.me?.today?.rows ?: 0
+    val rows = rows(phone)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Words(WorkService.words(context, now), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Type.lead.copy(fontSize = 20.sp), ink, top = 12.dp)
         val big = when { today.length <= 5 -> 104.sp; today.length <= 6 -> 88.sp; else -> 68.sp }
@@ -107,8 +112,8 @@ fun Earn(store: Store, phone: Phone, live: Boolean, joined: () -> Unit) {
         Words(stringResource(R.string.today) + " · " + pluralStringResource(R.plurals.rows, rows.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), rows), color = soft, top = 4.dp)
         Spacer(Modifier.height(20.dp))
         Box(Modifier.fillMaxWidth(), Alignment.Center) {
-            Band(Modifier.fillMaxWidth().height(250.dp), moving = live, band = if (live) OnSaffron else look.raised, track = look.raised, thickness = 0.24f)
-            if (!out) Press(
+            Band(Modifier.fillMaxWidth().height(256.dp), moving = live, band = if (live) OnSaffron else look.raised, track = look.raised, thickness = 0.24f)
+            Dial(speed, best, ink, if (live) OnSaffron.copy(alpha = 0.25f) else look.rest, Modifier.size(232.dp)) { if (!out) Press(
                 {
                     paused = !paused
                     store.paused = paused
@@ -123,17 +128,30 @@ fun Earn(store: Store, phone: Phone, live: Boolean, joined: () -> Unit) {
                     if (paused) drawPath(Path().apply { moveTo(size.width * 0.2f, 0f); lineTo(size.width, size.height / 2); lineTo(size.width * 0.2f, size.height); close() }, drawn)
                     else for (x in listOf(0.12f, 0.6f)) drawRoundRect(drawn, Offset(size.width * x, 0f), Size(size.width * 0.28f, size.height), CornerRadius(size.width * 0.08f))
                 }
+            } }
+            if (live && speed >= 1f) Row(Modifier.align(Alignment.BottomCenter), Arrangement.spacedBy(5.dp), Alignment.Bottom) {
+                Text("${speed.toInt()}", color = ink, style = Type.figure.copy(fontSize = 26.sp, lineHeight = 30.sp))
+                Text(stringResource(R.string.speed_unit), color = soft, style = Type.small, modifier = Modifier.padding(bottom = 3.dp))
             }
         }
         Spacer(Modifier.height(20.dp))
         Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-            Need(stringResource(R.string.need_charger), ready.charger, live, block, Modifier.weight(1f))
-            Need(stringResource(R.string.need_wifi), ready.wifi, live, block, Modifier.weight(1f))
-            Need(stringResource(R.string.need_cool), ready.cool, live, block, Modifier.weight(1f))
+            Need(stringResource(R.string.need_charger), "${ready.percent}%", ready.charger, live, block, Modifier.weight(1f))
+            Need(stringResource(R.string.need_wifi), "", ready.wifi, live, block, Modifier.weight(1f))
+            Need(stringResource(R.string.need_cool), "${ready.degrees}°", ready.cool, live, block, Modifier.weight(1f))
         }
         Row(Modifier.padding(horizontal = 16.dp).padding(top = 8.dp).fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
             Sum(stringResource(R.string.week), milli(phone.me?.week?.milliPaise ?: 0), ink, soft, block, Modifier.weight(1f))
             Sum(stringResource(R.string.total), milli(phone.me?.total?.milliPaise ?: 0), ink, soft, block, Modifier.weight(1f))
+        }
+        if (rounds.isNotEmpty()) Column(Modifier.padding(horizontal = 16.dp).padding(top = 8.dp).fillMaxWidth().lit(RoundedCornerShape(20.dp), block).padding(16.dp)) {
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.Bottom) {
+                Column {
+                    Text(stringResource(R.string.rounds_title), color = soft, style = Type.small)
+                    Text(stringResource(R.string.rounds_best, best.toInt()), Modifier.padding(top = 2.dp), ink, style = Type.figure.copy(fontSize = 22.sp, lineHeight = 28.sp))
+                }
+            }
+            Rounds(rounds, if (live) OnSaffron else look.saffron, if (live) OnSaffron.copy(alpha = 0.35f) else look.rest, Modifier.padding(top = 16.dp).fillMaxWidth().height(96.dp))
         }
         Words(stringResource(R.string.test_money), style = Type.small, color = soft, top = 16.dp)
         Text(stringResource(R.string.proof_title), Side.padding(top = 32.dp, bottom = 4.dp).semantics { heading() }, ink, style = Type.lead)
@@ -143,17 +161,19 @@ fun Earn(store: Store, phone: Phone, live: Boolean, joined: () -> Unit) {
 }
 
 @Composable
-private fun Need(name: String, met: Boolean, live: Boolean, block: Color, modifier: Modifier) {
+private fun Need(name: String, value: String, met: Boolean, live: Boolean, block: Color, modifier: Modifier) {
     val said = stringResource(if (met) R.string.need_met else R.string.need_missing)
     Column(modifier.lit(RoundedCornerShape(20.dp), block).semantics(mergeDescendants = true) { stateDescription = said }.padding(16.dp)) {
         val ink = if (live) OnSaffron else look.ink
         val soft = look.soft
-        Canvas(Modifier.size(22.dp)) {
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Canvas(Modifier.size(22.dp)) {
             if (met) {
                 drawCircle(ink)
                 val tick = Path().apply { moveTo(size.width * 0.29f, size.height * 0.52f); lineTo(size.width * 0.44f, size.height * 0.67f); lineTo(size.width * 0.72f, size.height * 0.36f) }
                 drawPath(tick, if (ink == OnSaffron) Color.White else OnSaffron, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
             } else drawCircle(soft, size.minDimension / 2 - 1.dp.toPx(), style = Stroke(2.dp.toPx()))
+        }
+            Text(value, color = if (met) ink else soft, style = Type.figure)
         }
         Text(name, Modifier.padding(top = 12.dp), if (met) ink else soft, style = Type.body.copy(fontWeight = FontWeight.Bold), maxLines = 1)
     }

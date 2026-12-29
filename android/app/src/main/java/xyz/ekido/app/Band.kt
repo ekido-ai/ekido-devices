@@ -51,7 +51,7 @@ float slope(float x) { x = clamp(x, 0.0, 1.0); return 30.0 * x * x * (x - 1.0) *
 // Across the strip: 0 in its middle, 1 at its edge. z: how steep the strip is here.
 float3 at(float2 p, float half_) {
     float top = half_ + size.y * 0.05;
-    float low = size.y - half_ - deep - size.y * 0.09;
+    float low = size.y - half_ - deep - size.y * 0.16;
     float t = (p.x / size.x - 0.14) / 0.72;
     float y = mix(low, top, ease(t));
     float k = (top - low) * slope(t) / (0.72 * size.x);
@@ -65,7 +65,7 @@ half4 main(float2 p) {
 
     // The shadow it throws on the ground behind it.
     float3 s = at(p - away * 1.8 - float2(0.0, half_ * 0.5), half_);
-    float shadow = 0.5 * (1.0 - smoothstep(0.35, 1.9, abs(s.x)));
+    float shadow = 0.5 * (1.0 - smoothstep(0.35, 1.9, abs(s.x))) * (1.0 - smoothstep(size.y * 0.86, size.y, p.y));
     half4 color = half4(0.0, 0.0, 0.0, half(shadow));
 
     float end = part * size.x;

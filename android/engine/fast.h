@@ -91,6 +91,7 @@ class Fast {
         if (same_ > 0 && !read_same()) return false;
         npu_seconds = score_seconds = wait_seconds = 0;
         steps = 0;
+        written = 0;
         active_ = groups;
         order_ = 0;
         for (int g = 0; g < groups; g++) {
@@ -108,6 +109,7 @@ class Fast {
 
     double npu_seconds = 0, score_seconds = 0, wait_seconds = 0;  // of the last call; the last two are of all cores together
     int steps = 0;
+    std::atomic<int> written{0};  // tokens so far, for whoever watches
 
    private:
     struct Slot { int row = -1, at = 0; llama_token next = 0; int asks = -1; };
@@ -553,6 +555,7 @@ class Fast {
                 const int length = llama_token_to_piece(vocab_, slot.next, piece, sizeof(piece), 0, false);
                 if (length > 0) row.text.append(piece, length);
                 row.tokens++;
+                written.fetch_add(1, std::memory_order_relaxed);
             }
             if (end || row.tokens >= max_tokens_) {
                 g.busy--;

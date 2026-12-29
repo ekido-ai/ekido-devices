@@ -136,30 +136,9 @@ fun JobPage(account: Account, trail: Trail, id: String) {
         if (big != null) Words(percent(big), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Type.number.copy(fontSize = 104.sp, lineHeight = 108.sp, letterSpacing = (-4).sp), top = 16.dp)
         Words(stage(now), style = Type.lead.copy(fontSize = 20.sp), top = if (big == null) 16.dp else 0.dp)
         Band(Modifier.padding(vertical = 20.dp).fillMaxWidth().height(162.dp), part = if (now.stage == "refunded" || now.stage == "cancelled") 0f else now.part ?: 0.12f, moving = now.running, thickness = 0.24f)
-        Words(stringResource(when {
-            now.stage == "starting" && now.waiting -> R.string.lead_waiting
-            now.stage == "starting" -> R.string.lead_starting
-            now.stage == "training" -> R.string.lead_training
-            now.stage == "checking" -> R.string.lead_checking
-            now.stage == "passed" -> R.string.lead_passed
-            now.stage == "refunded" -> R.string.lead_refunded
-            else -> R.string.lead_cancelled
-        }), color = look.soft, top = 6.dp)
         Problem(error)
-
-        Spacer(Modifier.height(24.dp))
-        if (now.score != null && now.floor != null) Item(stringResource(R.string.quality), stringResource(if (now.passed == true) R.string.bar_passed else R.string.bar_missed, percent(now.floor)), percent(now.score), look.ink)
-        else if (now.floor != null) Item(stringResource(R.string.quality), stringResource(R.string.bar_needed, percent(now.floor)))
-        if (now.stage == "training" && now.total != null) Item(stringResource(R.string.steps), left(now), stringResource(R.string.of, now.done, now.total), look.ink)
-        if (now.stage == "checking" && now.toCheck != null) Item(stringResource(R.string.answers_checked), stringResource(R.string.two_checkers), stringResource(R.string.of, now.checked ?: 0, now.toCheck), look.ink)
-        if (now.moved > 0) Item(stringResource(R.string.moved), stringResource(R.string.moved_text), now.moved.toString(), look.ink)
-        if (now.payment != null) Item(stringResource(R.string.payment), stringResource(when (now.payment) {
-            "CREATED" -> R.string.pay_created
-            "HELD" -> R.string.pay_held
-            "SETTLED" -> R.string.pay_settled
-            "REFUNDED" -> R.string.pay_refunded
-            else -> R.string.pay_review
-        }), rupees(now.paise), look.ink)
+        Moments(now)
+        if (now.floor != null) Note(if (now.score != null) stringResource(if (now.passed == true) R.string.bar_passed else R.string.bar_missed, percent(now.floor)) else stringResource(R.string.bar_needed, percent(now.floor)), top = 28.dp)
 
         if (now.ready) {
             Spacer(Modifier.height(24.dp))
@@ -175,6 +154,35 @@ fun JobPage(account: Account, trail: Trail, id: String) {
         }
     }
 }
+
+/** Paid, trained, checked, ready: the job as one line, with what happens now in the light. */
+@Composable
+private fun Moments(job: Job) {
+    val at = when (job.stage) { "starting", "training" -> 1; "checking" -> 2; else -> 3 }
+    val failed = job.stage == "refunded" || job.stage == "cancelled"
+    fun moment(i: Int) = when { i < at || (i == at && job.stage == "passed") -> Moment.DONE; i == at && failed -> Moment.FAILED; i == at -> Moment.NOW; else -> Moment.AHEAD }
+    if (job.payment != null) Step(stringResource(R.string.payment), if (job.payment == "CREATED") Moment.AHEAD else Moment.DONE, end = rupees(job.paise)) {
+        Under(stringResource(when (job.payment) {
+            "CREATED" -> R.string.pay_created
+            "HELD" -> R.string.pay_held
+            "SETTLED" -> R.string.pay_settled
+            "REFUNDED" -> R.string.pay_refunded
+            else -> R.string.pay_review
+        }))
+    }
+    Step(stringResource(if (job.stage == "starting") R.string.stage_starting else R.string.stage_training), moment(1), end = job.total?.takeIf { job.stage == "training" }?.let { stringResource(R.string.of, job.done, it) }) {
+        if (at == 1) Under(stringResource(when { job.stage == "training" -> R.string.lead_training; job.waiting -> R.string.lead_waiting; else -> R.string.lead_starting }))
+        if (job.stage == "training") left(job)?.let { Under(it) }
+        if (job.moved > 0) Under(stringResource(R.string.moved_text))
+    }
+    Step(stringResource(R.string.stage_checking), moment(2), end = job.toCheck?.takeIf { at == 2 }?.let { stringResource(R.string.of, job.checked ?: 0, it) }) { if (at == 2) Under(stringResource(R.string.lead_checking)) }
+    Step(if (failed) stage(job) else stringResource(R.string.stage_passed), moment(3), last = true) {
+        if (at == 3) Under(stringResource(when (job.stage) { "passed" -> R.string.lead_passed; "refunded" -> R.string.lead_refunded; else -> R.string.lead_cancelled }))
+    }
+}
+
+@Composable
+private fun Under(text: String) = Text(text, Modifier.padding(top = 4.dp), look.soft, style = Type.body)
 
 @Composable
 private fun left(job: Job): String? {

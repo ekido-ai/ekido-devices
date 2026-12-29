@@ -1,5 +1,9 @@
 package xyz.ekido.app
 
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -198,6 +202,10 @@ fun TaskPage(account: Account, trail: Trail, id: String) {
     }
 }
 
+/** An untrained model talks on after its answer. For a task with fixed answers only the answer counts: the first one it names. */
+private fun label(text: String, labels: List<String>): String =
+    labels.mapNotNull { l -> text.indexOf(l, ignoreCase = true).takeIf { it >= 0 }?.let { it to l } }.minByOrNull { it.first }?.second ?: text.lineSequence().first()
+
 /** The task, live: the owner types, and the model on this phone answers. Only where the phone already has a model. */
 @Composable
 private fun Try(task: Task) {
@@ -219,13 +227,20 @@ private fun Try(task: Task) {
         keyboard?.hide()
         scope.launch {
             attempt { Ask.ask(context, Platform.prompt(task.id, text), if (task.labels.isEmpty()) 80 else 8) }
-                .onSuccess { if (it == null) problem = R.string.ask_busy else { said = it; touch.performHapticFeedback(HapticFeedbackType.LongPress) } }.onFailure { problem = R.string.ask_failed }
+                .onSuccess { got -> val it = if (task.labels.isEmpty()) got else got?.let { a -> a.copy(text = label(a.text, task.labels)) }; if (it == null) problem = R.string.ask_busy else { said = it; touch.performHapticFeedback(HapticFeedbackType.LongPress) } }.onFailure { problem = R.string.ask_failed }
             busy = false
         }
     }
     Spacer(Modifier.height(20.dp))
     Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().lit(RoundedCornerShape(32.dp)).padding(vertical = 22.dp)) {
-        BasicTextField(text, { text = it.take(600) }, Modifier.padding(horizontal = 22.dp).fillMaxWidth(), textStyle = Type.lead.copy(fontSize = 22.sp, lineHeight = 29.sp, color = look.ink), cursorBrush = SolidColor(look.saffron), maxLines = 5)
+        val speak = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.takeIf { it.isNotBlank() }?.let { text = it.take(600); go() }
+        }
+        val ears = remember { Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN") }
+        Row(Modifier.padding(start = 22.dp, end = 16.dp).fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
+        BasicTextField(text, { text = it.take(600) }, Modifier.weight(1f).padding(top = 8.dp), textStyle = Type.lead.copy(fontSize = 22.sp, lineHeight = 29.sp, color = look.ink), cursorBrush = SolidColor(look.saffron), maxLines = 5)
+            Round(R.drawable.speak, stringResource(R.string.speak), fill = look.rest) { runCatching { speak.launch(ears) }.onFailure { problem = R.string.no_voice } }
+        }
         Band(Modifier.padding(vertical = 8.dp).fillMaxWidth().height(110.dp), part = if (busy || said != null) 1f else 0f, moving = busy)
         said?.let {
             SelectionContainer(Modifier.padding(horizontal = 22.dp)) {
@@ -235,7 +250,7 @@ private fun Try(task: Task) {
         }
         problem?.let { Text(stringResource(it), Modifier.padding(horizontal = 22.dp), look.bad, style = Type.body) }
         Spacer(Modifier.height(18.dp))
-        Big(stringResource(R.string.ask_phone), busy = busy, enabled = text.isNotBlank(), onClick = ::go)
+        Big(stringResource(R.string.ask_phone), busy = busy, enabled = text.isNotBlank(), light = true, onClick = ::go)
     }
 }
 

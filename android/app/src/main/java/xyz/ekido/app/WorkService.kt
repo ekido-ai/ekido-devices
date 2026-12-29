@@ -36,6 +36,12 @@ object Live {
         private set
     @Volatile var listener: (() -> Unit)? = null
     private val main = Handler(Looper.getMainLooper())
+    private var model = 0L
+
+    /** The model the work is done with, or 0. It is set back to 0 before the model is freed. */
+    @Synchronized fun using(model: Long) { this.model = model }
+    @Synchronized fun written(): Int = if (model == 0L) 0 else Engine.written(model)
+
 
     fun set(now: Now) { this.now = now; tell() }
     fun set(me: Me) { this.me = me; tell() }
@@ -137,6 +143,7 @@ class WorkService : Service() {
         var ahead: Piece? = null  // asked for together with others, but it is another kind of work: it comes next
         var idle = FIRST_WAIT
         fun unload() {
+            Live.using(0)
             loaded?.let { Engine.free(it.model) }
             loaded = null
             if (holds) { synchronized(lock) { holds = false }; Ask.engine.release() }
@@ -178,7 +185,7 @@ class WorkService : Service() {
                             show(Now(Step.WORKING, piece.label))
                             Ask.engine.acquire()
                             synchronized(lock) { holds = true; Engine.stop(blocker() != null) }
-                            loaded = open(file)
+                            loaded = open(file).also { Live.using(it.model) }
                         }
                         // The NPU is at its best with many rows at once, so the phone asks for more of the same work.
                         val rows = Engine.rows(loaded!!.model)

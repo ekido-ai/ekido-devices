@@ -330,6 +330,12 @@ JNIEXPORT jint JNICALL Java_xyz_ekido_app_Engine_rows(JNIEnv*, jclass, jlong han
 
 JNIEXPORT void JNICALL Java_xyz_ekido_app_Engine_stop(JNIEnv*, jclass, jboolean stop) { stop_now = stop; }
 
+// How many tokens the running call has written so far. It may be asked from another thread, but not after the model is freed. 0 on the CPU alone.
+JNIEXPORT jint JNICALL Java_xyz_ekido_app_Engine_written(JNIEnv*, jclass, jlong handle) {
+    const auto* loaded = reinterpret_cast<Loaded*>(handle);
+    return loaded->fast ? loaded->fast->written.load(std::memory_order_relaxed) : 0;
+}
+
 // The answers as UTF-8, and in `tokens` how many words' pieces each one took. Null when stopped or when a row doesn't fit.
 JNIEXPORT jobjectArray JNICALL Java_xyz_ekido_app_Engine_run(JNIEnv* env, jclass, jlong handle, jobjectArray prompts, jint max_tokens, jintArray tokens) {
     const int count = env->GetArrayLength(prompts);
