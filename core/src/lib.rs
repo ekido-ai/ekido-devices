@@ -3,4 +3,5 @@
 
 pub mod files;
 pub mod messages;
+pub mod proof;
 pub mod signing;

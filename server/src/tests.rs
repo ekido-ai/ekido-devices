@@ -11,6 +11,7 @@ use actix_web::{
 };
 use ekido_devices_core::{
     files::sha256_hex,
+    proof::{terms_hash, verdict_hash, Receipt},
     signing::{Identity, Signed},
 };
 use serde_json::{json, Value};
@@ -400,6 +401,77 @@ async fn a_made_up_answer_is_found_and_not_paid() {
     .await
     .1;
     assert_eq!(answers["answers"][0]["answer"], "answer to sample row 0");
+}
+
+#[actix_web::test]
+async fn a_finished_run_can_be_proven_and_a_changed_answer_is_found() {
+    let (app, store) = service!();
+    let run = start(&app, &store, 18, 1).await;
+    let proof = format!("/internal/runs/{run}/proof");
+    let early = ours(&app, "GET", &proof, Value::Null).await;
+    assert_eq!((early.0, &early.1["error"]), (409, &json!("RUN_NOT_DONE")));
+    sql(&store, "UPDATE pieces SET copies = 2 WHERE seq = 0").await;
+    let phones = [
+        Phone::join(&app).await,
+        Phone::join(&app).await,
+        Phone::join(&app).await,
+    ];
+    for (phone, word) in phones.iter().zip([Some("junk"), None, None]) {
+        // The liar gets only the first piece; the others go on until there is nothing left for them.
+        while let (200, piece) = phone.lease(&app).await {
+            assert_eq!(phone.answer(&app, &piece, word).await.0, 200);
+            if word.is_some() {
+                break;
+            }
+        }
+    }
+    assert_eq!(view(&app, run).await["status"], "done");
+
+    let (status, first) = ours(&app, "GET", &proof, Value::Null).await;
+    assert_eq!(status, 200);
+    let receipts: Vec<Receipt> = serde_json::from_value(first["receipts"].clone()).unwrap();
+    assert_eq!(
+        receipts.len(),
+        4,
+        "three copies of one piece and one of the other"
+    );
+    assert!(receipts.iter().all(|r| r.check().is_ok()));
+    let liar = receipts.iter().find(|r| !r.accepted).unwrap();
+    assert_eq!((&liar.device_id, liar.milli_paise), (&phones[0].id, 0));
+    assert!(first["milli_paise"].get(&phones[0].id).is_none());
+    let paid: u64 = receipts.iter().map(|r| r.milli_paise).sum();
+    assert_eq!(paid, (16 + 16 + 2) * 250);
+
+    // Both hashes can be made again from what the customer and the phones hold.
+    let id = run.to_string();
+    let rows = prompts(18);
+    let answers: Vec<_> = rows.iter().map(|p| format!("answer to {p}")).collect();
+    assert_eq!(
+        first["terms_hash"],
+        terms_hash(
+            &id,
+            &"a".repeat(64),
+            128,
+            250,
+            rows.iter().map(String::as_str)
+        )
+    );
+    assert_eq!(
+        first["verdict_hash"],
+        verdict_hash(&id, &receipts, answers.iter().map(String::as_str))
+    );
+    assert_eq!(ours(&app, "GET", &proof, Value::Null).await.1, first);
+
+    sql(
+        &store,
+        "UPDATE attempts SET body = replace(body, 'answer', 'Answer') WHERE state = 'accepted'",
+    )
+    .await;
+    let changed = ours(&app, "GET", &proof, Value::Null).await;
+    assert_eq!(
+        (changed.0, &changed.1["error"]),
+        (409, &json!("PROOF_BROKEN"))
+    );
 }
 
 #[actix_web::test]

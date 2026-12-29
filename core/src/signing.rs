@@ -15,11 +15,8 @@ pub const HEADER_NONCE: &str = "X-Ekido-Nonce";
 pub const HEADER_SIGNATURE: &str = "X-Ekido-Signature";
 
 /// What gets signed. `path` has no query string: no route a device calls takes one.
-fn text(method: &str, path: &str, time: i64, nonce: &str, body: &[u8]) -> String {
-    format!(
-        "ekido-devices/v1\n{method}\n{path}\n{time}\n{nonce}\n{}",
-        sha256_hex(body)
-    )
+fn text(method: &str, path: &str, time: i64, nonce: &str, body_sha256: &str) -> String {
+    format!("ekido-devices/v1\n{method}\n{path}\n{time}\n{nonce}\n{body_sha256}")
 }
 
 pub struct Identity(SigningKey);
@@ -64,7 +61,7 @@ impl Identity {
         let nonce = hex(&random);
         let signature = self
             .0
-            .sign(text(method, path, time, &nonce, body).as_bytes());
+            .sign(text(method, path, time, &nonce, &sha256_hex(body)).as_bytes());
         Ok(Signed {
             time,
             nonce,
@@ -104,12 +101,23 @@ pub fn verify(
     body: &[u8],
     now: i64,
 ) -> Result<(), Refused> {
+    if now.abs_diff(signed.time) > MAX_CLOCK_SKEW_SECONDS as u64 {
+        return Err(Refused::WrongTime);
+    }
+    verify_kept(public_key, method, path, signed, &sha256_hex(body))
+}
+
+/// Checks a request that was kept as evidence: only the body's hash is needed, and it may be old. Never enough to let a request in.
+pub fn verify_kept(
+    public_key: &str,
+    method: &str,
+    path: &str,
+    signed: &Signed,
+    body_sha256: &str,
+) -> Result<(), Refused> {
     let key = parse_public_key(public_key)?;
     if signed.nonce.len() != 32 || !signed.nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Refused::BadNonce);
-    }
-    if now.abs_diff(signed.time) > MAX_CLOCK_SKEW_SECONDS as u64 {
-        return Err(Refused::WrongTime);
     }
     let bytes: [u8; 64] = B64
         .decode(&signed.signature)
@@ -117,7 +125,7 @@ pub fn verify(
         .and_then(|b| b.try_into().ok())
         .ok_or(Refused::BadSignature)?;
     key.verify_strict(
-        text(method, path, signed.time, &signed.nonce, body).as_bytes(),
+        text(method, path, signed.time, &signed.nonce, body_sha256).as_bytes(),
         &Signature::from_bytes(&bytes),
     )
     .map_err(|_| Refused::BadSignature)
@@ -187,14 +195,14 @@ mod tests {
         );
         let weak = B64.encode([0u8; 32]);
         assert_eq!(parse_public_key(&weak), Err(Refused::BadKey));
-        let nonce = Signed {
-            nonce: "x\ny".into(),
-            ..s.clone()
-        };
-        assert_eq!(
-            verify(&me.public_key(), "POST", PATH, &nonce, b"{}", NOW),
-            Err(Refused::BadNonce)
-        );
+        // One that is too short, and one of the right length with a line break in it.
+        for nonce in [s.nonce[1..].to_string(), format!("{}\n", &s.nonce[1..])] {
+            let changed = Signed { nonce, ..s.clone() };
+            assert_eq!(
+                verify(&me.public_key(), "POST", PATH, &changed, b"{}", NOW),
+                Err(Refused::BadNonce)
+            );
+        }
         let signature = Signed {
             signature: "AA==".into(),
             ..s
