@@ -1,20 +1,34 @@
-//! Ekido Devices service. Today it only says that it is up; the routes in `docs/api/devices-v1.md` come next.
+//! Ekido Devices service: hands small pieces of a bulk run to phones and takes back the answers.
+//! The phone's side is in `docs/api/devices-v1.md`, our own side in `docs/api/internal-v1.md`.
 //!
-//! Listens on 127.0.0.1:8030 by default (`EKIDO_DEVICES_ADDR`). Logs are JSON lines.
+//! Settings: `EKIDO_DEVICES_ADDR` (127.0.0.1:8030), `DATABASE_URL`, `EKIDO_DEVICES_INTERNAL_TOKEN` (32 characters or more) and
+//! `EKIDO_DEVICES_SAMPLES` (a file with one SHA-256 per line: the prompts that may go to phones). Logs are JSON lines.
 
-use actix_web::{web, App, HttpResponse, HttpServer};
+mod agree;
+mod api;
+mod error;
+mod store;
+#[cfg(test)]
+mod tests;
+
+use std::{collections::HashSet, error::Error};
+
+use actix_web::{web, App, HttpServer};
 use tracing_subscriber::EnvFilter;
 
-async fn healthz() -> HttpResponse {
-    HttpResponse::Ok().json(serde_json::json!({"ok": true, "service": "devices"}))
+fn setting(name: &str) -> Result<String, String> {
+    std::env::var(name).map_err(|_| format!("{name} is not set"))
 }
 
-fn routes(cfg: &mut web::ServiceConfig) {
-    cfg.route("/healthz", web::get().to(healthz));
+fn samples(text: &str) -> HashSet<String> {
+    text.lines()
+        .map(|line| line.trim().to_ascii_lowercase())
+        .filter(|line| line.len() == 64)
+        .collect()
 }
 
 #[actix_web::main]
-async fn main() -> std::io::Result<()> {
+async fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt()
         .json()
         .with_env_filter(
@@ -22,23 +36,22 @@ async fn main() -> std::io::Result<()> {
         )
         .init();
     let addr = std::env::var("EKIDO_DEVICES_ADDR").unwrap_or_else(|_| "127.0.0.1:8030".to_string());
-    tracing::info!(%addr, version = env!("CARGO_PKG_VERSION"), "devices service starting");
-    HttpServer::new(|| App::new().configure(routes))
+    let token = setting("EKIDO_DEVICES_INTERNAL_TOKEN")?;
+    if token.len() < 32 {
+        return Err("EKIDO_DEVICES_INTERNAL_TOKEN needs 32 characters or more".into());
+    }
+    let samples = samples(&std::fs::read_to_string(setting("EKIDO_DEVICES_SAMPLES")?)?);
+    let store = store::Store::new(&setting("DATABASE_URL")?)?;
+    store.migrate().await?;
+    tracing::info!(%addr, samples = samples.len(), version = env!("CARGO_PKG_VERSION"), "devices service starting");
+    let state = web::Data::new(api::State {
+        store,
+        token,
+        samples,
+    });
+    HttpServer::new(move || App::new().app_data(state.clone()).configure(api::routes))
         .bind(addr)?
         .run()
-        .await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use actix_web::test;
-
-    #[actix_web::test]
-    async fn it_says_it_is_up() {
-        let app = test::init_service(App::new().configure(routes)).await;
-        let answer =
-            test::call_service(&app, test::TestRequest::get().uri("/healthz").to_request()).await;
-        assert!(answer.status().is_success());
-    }
+        .await?;
+    Ok(())
 }

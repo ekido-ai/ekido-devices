@@ -47,10 +47,12 @@ After a 204 the app waits: 30 seconds, then longer each time, up to 10 minutes.
 
 - **It is small:** a few rows, seconds to a couple of minutes.
 - **It has a deadline.** After that it goes to another phone, with a new `lease` number. A late result with the old number gets 409 and earns nothing.
-- **Sending the same result twice is safe:** the second time gets the same answer and is not paid again.
+- **Sending the same result twice is safe:** the second time gets the same answer and is not paid again. Asking for work twice is safe too: a phone
+  holds one piece at a time and gets the same one.
 - **Every row must be answered,** in the order given, within `max_tokens`. Otherwise the result is refused.
 - **The model is checked** against `bytes` and `sha256` before it is loaded.
-- **About one piece in five is done twice,** by phones that aren't told. If the two don't agree, a third decides.
+- **About one piece in five is done twice,** by phones that aren't told. If the two don't agree, a third decides, and
+  the odd one out earns nothing.
 - **Money:** 250 paise for 1,000 short rows, in test money, for each accepted piece.
 
 ## When the phone stops
@@ -61,7 +63,7 @@ stops and releases the piece. The server also refuses a lease when the reported 
 ## Errors
 
 `{"error": "CODE", "detail": "..."}`: 401 `BAD_SIGNATURE`, 403 `INVITE_INVALID` or `DEVICE_BLOCKED`, 409 `LEASE_ENDED` or `NOT_ALLOWED_NOW`,
-422 `RESULT_INVALID`, 429 `SLOW_DOWN` with `Retry-After`.
+422 `RESULT_INVALID` or `REQUEST_INVALID`, 429 `SLOW_DOWN` with `Retry-After`.
 
 ## Kinds of work
 

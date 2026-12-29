@@ -8,7 +8,7 @@
 ![Licence](https://img.shields.io/badge/licence-all%20rights%20reserved-131E29)
 ![Language](https://img.shields.io/badge/language-Rust-FE5000)
 
-Status: just started. The API is written down, the shared signing code and a fake server work, and the Windows window opens. No phone has done any work through it yet.
+Status: early. The service can hand out work, compare copies and count earnings, and its tests pass against a real Postgres. It is not running anywhere yet, the Android app isn't written, and no phone has done any work through it.
 
 ## What is here
 
