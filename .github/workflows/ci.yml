@@ -61,13 +61,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ekido-ai/ekido-platform
-          ref: feat/bulk-run-proofs
+          ref: main
           path: platform
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ekido-ai/ekido-coordinator
-          ref: feat/bulk-run-proofs
+          ref: main
           path: coordinator
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
