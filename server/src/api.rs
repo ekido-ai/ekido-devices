@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::{
     error::ApiError,
-    store::{NewRun, Store},
+    store::{NewRun, Store, MOST_PIECES},
 };
 
 const MAX_ROWS: usize = 5000;
@@ -187,7 +187,15 @@ async fn lease(req: HttpRequest, body: web::Bytes, state: web::Data<State>) -> A
             "List the models by their SHA-256.",
         ));
     }
-    Ok(match state.store.lease(device, &ask.models).await? {
+    let held: Vec<Uuid> = ask.held.iter().filter_map(|id| id.parse().ok()).collect();
+    if ask.held.len() > MOST_PIECES || held.len() != ask.held.len() {
+        return Err(ApiError::new(
+            422,
+            "REQUEST_INVALID",
+            "Name the pieces you hold, at most 16.",
+        ));
+    }
+    Ok(match state.store.lease(device, &ask.models, &held).await? {
         Some(piece) => HttpResponse::Ok().json(piece),
         None => HttpResponse::NoContent().finish(),
     })
