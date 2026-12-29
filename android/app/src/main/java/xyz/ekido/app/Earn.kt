@@ -1,5 +1,10 @@
 package xyz.ekido.app
 
+import androidx.compose.ui.res.painterResource
+import androidx.compose.material3.Icon
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.clickable
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -88,7 +93,7 @@ private fun rows(phone: Phone): Long = phone.me?.today?.rows ?: 0
 
 /** The phone's own side of Ekido: today's money, one button, and what is missing when it can't work. While it works, all of it is saffron. */
 @Composable
-fun Earn(store: Store, phone: Phone, live: Boolean, joined: () -> Unit) {
+fun Earn(store: Store, phone: Phone, live: Boolean, more: () -> Unit, joined: () -> Unit) {
     if (store.deviceId == null) { Join(store, joined); return }
     val context = LocalContext.current
     val touch = LocalHapticFeedback.current
@@ -112,7 +117,7 @@ fun Earn(store: Store, phone: Phone, live: Boolean, joined: () -> Unit) {
         Words(stringResource(R.string.today) + " · " + pluralStringResource(R.plurals.rows, rows.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), rows), color = soft, top = 4.dp)
         Spacer(Modifier.height(20.dp))
         Box(Modifier.fillMaxWidth(), Alignment.Center) {
-            Band(Modifier.fillMaxWidth().height(256.dp), moving = live, band = if (live) OnSaffron else look.raised, track = look.raised, thickness = 0.24f)
+            Band(Modifier.fillMaxWidth().height(256.dp), moving = live, band = if (live) OnSaffron else look.raised, track = look.raised, second = if (live) Color.White else look.rest, thickness = 0.20f)
             Dial(speed, best, ink, if (live) OnSaffron.copy(alpha = 0.25f) else look.rest, Modifier.size(232.dp)) { if (!out) Press(
                 {
                     paused = !paused
@@ -144,7 +149,7 @@ fun Earn(store: Store, phone: Phone, live: Boolean, joined: () -> Unit) {
             Sum(stringResource(R.string.week), milli(phone.me?.week?.milliPaise ?: 0), ink, soft, block, Modifier.weight(1f))
             Sum(stringResource(R.string.total), milli(phone.me?.total?.milliPaise ?: 0), ink, soft, block, Modifier.weight(1f))
         }
-        if (rounds.isNotEmpty()) Column(Modifier.padding(horizontal = 16.dp).padding(top = 8.dp).fillMaxWidth().lit(RoundedCornerShape(20.dp), block).padding(16.dp)) {
+        if (rounds.isNotEmpty()) Column(Modifier.padding(horizontal = 16.dp).padding(top = 8.dp).fillMaxWidth().lit(Corner, block).padding(16.dp)) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.Bottom) {
                 Column {
                     Text(stringResource(R.string.rounds_title), color = soft, style = Type.small)
@@ -153,9 +158,13 @@ fun Earn(store: Store, phone: Phone, live: Boolean, joined: () -> Unit) {
             }
             Rounds(rounds, if (live) OnSaffron else look.saffron, if (live) OnSaffron.copy(alpha = 0.35f) else look.rest, Modifier.padding(top = 16.dp).fillMaxWidth().height(96.dp))
         }
-        Words(stringResource(R.string.test_money), style = Type.small, color = soft, top = 16.dp)
-        Text(stringResource(R.string.proof_title), Side.padding(top = 32.dp, bottom = 4.dp).semantics { heading() }, ink, style = Type.lead)
-        Words(stringResource(R.string.proof_text), color = soft)
+        rounds.takeLast(5).reversed().forEach { Done(it, ink, soft) }
+        Box(Modifier.padding(horizontal = 24.dp).fillMaxWidth().height(1.dp).background(ink.copy(alpha = 0.10f)))
+        Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = more).padding(horizontal = 24.dp, vertical = 18.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            Text(stringResource(R.string.how_earning), color = ink, style = Type.lead)
+            Icon(painterResource(R.drawable.go_on), null, Modifier.size(20.dp), soft)
+        }
+        Words(stringResource(R.string.test_money), style = Type.small, color = soft, top = 0.dp)
         Spacer(Modifier.height(32.dp))
     }
 }
@@ -163,7 +172,7 @@ fun Earn(store: Store, phone: Phone, live: Boolean, joined: () -> Unit) {
 @Composable
 private fun Need(name: String, value: String, met: Boolean, live: Boolean, block: Color, modifier: Modifier) {
     val said = stringResource(if (met) R.string.need_met else R.string.need_missing)
-    Column(modifier.lit(RoundedCornerShape(20.dp), block).semantics(mergeDescendants = true) { stateDescription = said }.padding(16.dp)) {
+    Column(modifier.lit(Corner, block).semantics(mergeDescendants = true) { stateDescription = said }.padding(16.dp)) {
         val ink = if (live) OnSaffron else look.ink
         val soft = look.soft
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Canvas(Modifier.size(22.dp)) {
@@ -175,13 +184,13 @@ private fun Need(name: String, value: String, met: Boolean, live: Boolean, block
         }
             Text(value, color = if (met) ink else soft, style = Type.figure)
         }
-        Text(name, Modifier.padding(top = 12.dp), if (met) ink else soft, style = Type.body.copy(fontWeight = FontWeight.Bold), maxLines = 1)
+        Text(name, Modifier.padding(top = 12.dp), if (met) ink else soft, style = Type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1)
     }
 }
 
 @Composable
 private fun Sum(name: String, amount: String, ink: Color, soft: Color, block: Color, modifier: Modifier) =
-    Column(modifier.lit(RoundedCornerShape(20.dp), block).semantics(mergeDescendants = true) { }.padding(16.dp)) {
+    Column(modifier.lit(Corner, block).semantics(mergeDescendants = true) { }.padding(16.dp)) {
         Text(name, color = soft, style = Type.small)
         Text(amount, Modifier.padding(top = 2.dp), ink, style = Type.figure.copy(fontSize = 22.sp, lineHeight = 28.sp))
     }
@@ -211,7 +220,7 @@ private fun Join(store: Store, joined: () -> Unit) {
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Words(stringResource(R.string.join_title), style = Type.hero, top = 12.dp)
-        Band(Modifier.padding(vertical = 28.dp).fillMaxWidth().height(188.dp), moving = true, thickness = 0.24f)
+        Band(Modifier.padding(vertical = 28.dp).fillMaxWidth().height(188.dp), moving = true, thickness = 0.20f)
         Entry(code, stringResource(R.string.join_hint), keyboard = KeyboardType.Ascii, done = ::go) { code = it.take(80); problem = null }
         problem?.let { Words(stringResource(it), color = look.bad, top = 8.dp) }
         Spacer(Modifier.height(12.dp))
@@ -222,3 +231,16 @@ private fun Join(store: Store, joined: () -> Unit) {
         Spacer(Modifier.height(32.dp))
     }
 }
+
+/** One finished round of work: when, how much, how fast. */
+@Composable
+private fun Done(round: Round, ink: Color, soft: Color) =
+    Row(Modifier.padding(horizontal = 24.dp).fillMaxWidth().heightIn(min = 52.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+        val at = java.time.Instant.ofEpochSecond(round.at).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("d MMM, h:mm a", locale))
+        Column(Modifier.weight(1f)) {
+            Text(pluralStringResource(R.plurals.rows, round.rows, round.rows), color = ink, style = Type.body)
+            Text(at, color = soft, style = Type.small)
+        }
+        Text("${round.speed.toInt()} ${stringResource(R.string.speed_unit)}", color = soft, style = Type.small)
+    }

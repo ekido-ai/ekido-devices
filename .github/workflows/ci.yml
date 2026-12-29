@@ -126,9 +126,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: aarch64-linux-android
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: android
+          workspaces: android/native
+      - name: Check the native library
+        working-directory: android/native
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
       - name: Build the native libraries
         run: |
           export ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)"
@@ -138,7 +146,7 @@ jobs:
         working-directory: android
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
-          bash gradlew --no-daemon --console=plain :app:assembleDebug :app:lintDebug
+          bash gradlew --no-daemon --console=plain :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 
   engine:
     name: Phone engine (ARM, NPU played by a stand-in)

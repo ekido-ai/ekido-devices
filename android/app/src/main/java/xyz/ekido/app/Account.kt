@@ -19,7 +19,7 @@ suspend fun <T> attempt(call: () -> T): Result<T> = try {
 }
 
 /** What the screens share: who is signed in, and what the server last said about their team. Main thread only. */
-class Account private constructor(context: Context) {
+class Account private constructor(private val context: Context) {
     val store = Store(context)
     val platform = Platform(store)
 
@@ -79,6 +79,7 @@ class Account private constructor(context: Context) {
 
     fun clear() {
         store.forgetAccount()
+        Draft.forgetAll(context)
         forgetSite()
         person = null
         jobs = null

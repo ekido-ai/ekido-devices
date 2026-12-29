@@ -48,7 +48,7 @@ import kotlinx.coroutines.launch
 
 /** Email in, code out. The code is typed here; the link in the same email can be opened with the app, shared to it, or pasted here. */
 @Composable
-fun SignIn(account: Account, title: String? = null, back: (() -> Unit)? = null, done: () -> Unit) {
+fun SignIn(account: Account, title: String? = null, back: (() -> Unit)? = null, below: @Composable () -> Unit = {}, done: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -108,6 +108,7 @@ fun SignIn(account: Account, title: String? = null, back: (() -> Unit)? = null, 
             Spacer(Modifier.height(20.dp))
             Big(stringResource(R.string.send_link), busy = busy, onClick = ::send)
             Words(stringResource(R.string.new_here), style = Type.small, color = look.soft, top = 14.dp)
+            below()
         } else {
             Words(stringResource(R.string.sent_title), style = Type.hero, top = if (back == null) 12.dp else 24.dp)
             Words(stringResource(R.string.sent_text, email.trim()), color = look.soft, top = 12.dp)
@@ -147,7 +148,7 @@ private fun Digits(value: String, enabled: Boolean, modifier: Modifier, change: 
             repeat(Platform.DIGITS) { i ->
                 val next = i == value.length && enabled
                 Box(
-                    Modifier.weight(1f).height(68.dp).clip(RoundedCornerShape(18.dp)).background(look.raised).border(2.dp, if (next) look.saffron else Color.Transparent, RoundedCornerShape(18.dp)), Alignment.Center,
+                    Modifier.weight(1f).height(68.dp).clip(Corner).background(look.raised).border(2.dp, if (next) look.saffron else Color.Transparent, Corner), Alignment.Center,
                 ) { Text(value.getOrNull(i)?.toString() ?: "", color = look.ink, style = Type.title) }
             }
         }

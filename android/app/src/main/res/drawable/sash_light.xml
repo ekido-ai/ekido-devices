@@ -1,0 +1,8 @@
+<!-- The mark for light backgrounds, from the brand kit. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="64" android:viewportHeight="64">
+    <group>
+        <clip-path android:pathData="M14,0 H50 A14,14 0 0 1 64,14 V50 A14,14 0 0 1 50,64 H14 A14,14 0 0 1 0,50 V14 A14,14 0 0 1 14,0 Z" />
+        <path android:fillColor="#FE5000" android:pathData="M-6,14 L14,-6 L70,50 L50,70 Z" />
+        <path android:fillColor="#131E29" android:pathData="M-6,26 L2,18 L46,62 L38,70 Z" />
+    </group>
+</vector>

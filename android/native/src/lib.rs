@@ -79,3 +79,36 @@ pub extern "system" fn Java_xyz_ekido_app_Core_fileMatches(
     })();
     jboolean::from(matches.unwrap_or(false))
 }
+
+/// A text without its personal details, as the JSON the site's remover gives. UTF-8 both ways, because Java's own form of it differs for emoji.
+#[no_mangle]
+pub extern "system" fn Java_xyz_ekido_app_Core_strip(
+    env: JNIEnv,
+    _: JClass,
+    text: JByteArray,
+) -> jbyteArray {
+    let stripped = (|| {
+        let text = String::from_utf8(env.convert_byte_array(&text).ok()?).ok()?;
+        env.byte_array_from_slice(ekido_pii::strip_json(&text).as_bytes())
+            .ok()
+    })();
+    stripped.map_or(std::ptr::null_mut(), |bytes| bytes.into_raw())
+}
+
+#[cfg(test)]
+mod tests {
+    /// The app reads `redacted` and each span's `type`, so the fixed version of the remover has to give exactly those.
+    #[test]
+    fn the_remover_answers_in_the_form_the_app_reads() {
+        let answer =
+            ekido_pii::strip_json("Call me on 9876543210 \u{1f64f} or at asha@example.com");
+        assert!(
+            answer.contains("\"redacted\":\"Call me on [PHONE] \u{1f64f} or at [EMAIL]\""),
+            "{answer}"
+        );
+        assert!(
+            answer.contains(r#""type":"PHONE""#) && answer.contains(r#""type":"EMAIL""#),
+            "{answer}"
+        );
+    }
+}

@@ -1,5 +1,6 @@
 package xyz.ekido.app
 
+import androidx.compose.foundation.Image
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
@@ -128,16 +129,14 @@ fun App(account: Account, link: String?, linkUsed: () -> Unit) {
         WindowCompat.getInsetsController((view.context as Activity).window, view).run { isAppearanceLightStatusBars = live || !dark; isAppearanceLightNavigationBars = live || !dark }
     }
 
-    val lamp = if (live) Color(0xFFFF8A4D) else if (dark) Color(0xFF26323D) else paper
-    Box(Modifier.fillMaxSize().background(paper).drawBehind { drawRect(Brush.radialGradient(listOf(lamp, lamp.copy(alpha = 0f)), Offset(size.width * 0.7f, 0f), size.width * 1.25f)) }) {
+    Box(Modifier.fillMaxSize().background(paper)) {
         if (link != null) { Safe { Arriving(account, link) { linkUsed(); trail.open(Tab.MODELS) } }; return@Box }
         BackHandler(!root || trail.tab != Tab.TRAIN) { trail.back() }
-        val whole = trail.here.startsWith("site/")
         val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             if (root) Top(account, live) { trail.go("account") }
             Box(Modifier.weight(1f).fillMaxWidth()) { Show(account, trail, phone, live) { joined = true } }
-            if (root && !whole && !typing) Tabs(trail, live)
+            if (root && !typing) Tabs(trail, live)
         }
     }
 }
@@ -148,11 +147,14 @@ private fun Top(account: Account, live: Boolean, open: () -> Unit) {
     val ink = if (live) OnSaffron else look.ink
     Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp, top = 8.dp, bottom = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Relay(Modifier.size(28.dp, 20.dp).clip(RoundedCornerShape(2.dp)), thickness = 0.34f, band = if (live) OnSaffron else look.saffron)
-            Text(stringResource(R.string.app_name), color = ink, style = Type.lead.copy(fontSize = 20.sp, letterSpacing = (-0.4).sp))
+            // On saffron the mark would lose its wide band, so it stands on ink there, as on the icon.
+            Box(if (live) Modifier.size(28.dp).clip(RoundedCornerShape(6.dp)).background(OnSaffron) else Modifier.size(28.dp)) {
+                Image(painterResource(if (live || look.ink == Color.White) R.drawable.sash_dark else R.drawable.sash_light), null, Modifier.fillMaxSize())
+            }
+            Text(stringResource(R.string.app_name), color = ink, style = Type.lead.copy(fontSize = 18.sp, letterSpacing = (-0.3).sp))
         }
         val name = stringResource(R.string.tab_account)
-        Press(open, Modifier.size(44.dp).semantics { contentDescription = name }, shape = CircleShape, fill = if (live) OnSaffron.copy(alpha = 0.12f) else look.raised) {
+        Press(open, Modifier.size(40.dp).semantics { contentDescription = name }, shape = CircleShape, fill = if (live) OnSaffron.copy(alpha = 0.12f) else look.raised) {
             val letter = account.person?.email?.firstOrNull()?.uppercase()
             if (letter != null) Text(letter, color = ink, style = Type.lead) else Icon(painterResource(R.drawable.tab_account), null, Modifier.size(22.dp), ink)
         }
@@ -167,13 +169,17 @@ private fun Show(account: Account, trail: Trail, phone: Phone, live: Boolean, jo
     val page = trail.here.substringBefore('/')
     val id = trail.here.substringAfter('/', "")
     val back = trail::back
+    val context = androidx.compose.ui.platform.LocalContext.current
     // Each page keeps what was typed and where it was scrolled only while it is open.
     androidx.compose.runtime.key(trail.here) {
         when (page) {
             Tab.TRAIN.name -> Train(account, trail)
             Tab.MODELS.name -> Models(account, trail)
-            Tab.EARN.name -> Earn(account.store, phone, live, joined)
+            Tab.EARN.name -> Earn(account.store, phone, live, { trail.go("earning") }, joined)
             "account" -> AccountPage(account, trail)
+            "story" -> StoryPage(back)
+            "help" -> HelpPage(back) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(BuildConfig.SITE + "/help"))) } }
+            "earning" -> EarningPage(back)
             "signin" -> SignIn(account, back = back, done = back)
             "task" -> TaskPage(account, trail, id)
             "job" -> JobPage(account, trail, id)
@@ -182,7 +188,7 @@ private fun Show(account: Account, trail: Trail, phone: Phone, live: Boolean, jo
             "keys" -> KeysPage(account, back)
             "plan" -> PlanPage(account, back)
             "data" -> DataPage(account, trail)
-            "site" -> SitePage(account, "/$id", close = back) { trail.replace("job/$it") }
+            "bring" -> BringPage(account, trail, id)
         }
     }
 }
@@ -190,22 +196,22 @@ private fun Show(account: Account, trail: Trail, phone: Phone, live: Boolean, jo
 /** The three places in one bar. The block behind the chosen one slides to it. */
 @Composable
 private fun Tabs(trail: Trail, live: Boolean) {
-    val at by animateFloatAsState(trail.tab.ordinal.toFloat(), spring(dampingRatio = 0.8f, stiffness = 500f), label = "tab")
-    val chosen = if (live) OnSaffron else look.ink
-    BoxWithConstraints(
-        Modifier.padding(horizontal = 16.dp, vertical = 12.dp).fillMaxWidth().height(64.dp).clip(RoundedCornerShape(26.dp)).background(if (live) OnSaffron.copy(alpha = 0.12f) else look.raised).padding(6.dp),
-    ) {
+    val at by animateFloatAsState(trail.tab.ordinal.toFloat(), spring(dampingRatio = 1f, stiffness = 700f), label = "tab")
+    val ink = if (live) OnSaffron else look.ink
+    val soft = if (live) OnSaffron.copy(alpha = 0.62f) else look.soft
+    BoxWithConstraints(Modifier.fillMaxWidth().height(64.dp)) {
         val each = maxWidth / Tab.entries.size
-        Box(Modifier.offset { IntOffset((each.toPx() * at).roundToInt(), 0) }.width(each).fillMaxHeight().clip(RoundedCornerShape(20.dp)).background(chosen))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(ink.copy(alpha = 0.10f)))
+        Box(Modifier.offset { IntOffset((each.toPx() * at).roundToInt(), 0) }.width(each).padding(horizontal = 28.dp).height(2.dp).background(ink))
         Row(Modifier.fillMaxSize()) {
             Tab.entries.forEach { tab ->
                 val on = trail.tab == tab
-                val color by animateColorAsState(if (on) { if (live) Color.White else look.paper } else if (live) OnSaffron else look.soft, label = "tab colour")
-                Row(
-                    Modifier.weight(1f).fillMaxHeight().selectable(on, remember { MutableInteractionSource() }, null, role = Role.Tab) { trail.open(tab) }, Arrangement.Center, Alignment.CenterVertically,
+                val color by animateColorAsState(if (on) ink else soft, label = "tab colour")
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().selectable(on, remember { MutableInteractionSource() }, null, role = Role.Tab) { trail.open(tab) }, Arrangement.Center, Alignment.CenterHorizontally,
                 ) {
                     Icon(painterResource(tab.icon), null, Modifier.size(22.dp), color)
-                    Text(stringResource(tab.label), Modifier.padding(start = 8.dp), color, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Type.small.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold))
+                    Text(stringResource(tab.label), Modifier.padding(top = 3.dp), color, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Type.small.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium))
                 }
             }
         }

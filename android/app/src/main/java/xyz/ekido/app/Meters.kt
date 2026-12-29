@@ -35,6 +35,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -44,14 +45,14 @@ import kotlin.math.sin
 import kotlinx.coroutines.delay
 
 /** One finished round of work, from the phone's own log. */
-data class Round(val speed: Float, val npu: Boolean)
+data class Round(val at: Long, val rows: Int, val speed: Float, val npu: Boolean)
 
 /** The last rounds, oldest first. The file is written by [WorkService] after each round. */
 fun rounds(context: Context, most: Int = 24): List<Round> = runCatching {
     File(context.filesDir, "speed.csv").readLines().drop(1).takeLast(most).mapNotNull { line ->
         val f = line.split(',')
         val seconds = f[3].toFloat() / 1000
-        if (seconds > 0) Round(f[2].toFloat() / seconds, f.getOrNull(6) == "npu") else null
+        if (seconds > 0) Round(f[0].toLong(), f[1].toInt(), f[2].toFloat() / seconds, f.getOrNull(6) == "npu") else null
     }
 }.getOrDefault(emptyList())
 
@@ -77,7 +78,7 @@ fun rememberSpeed(live: Boolean): Float {
     return speed
 }
 
-private const val TICKS = 57
+private const val TICKS = 91
 private const val FULL = 800f  // tokens a second at the end of the scale
 
 /** A dial around whatever is in its middle. The lit part is the speed right now; the small mark is the best round so far. */
@@ -93,8 +94,8 @@ fun Dial(speed: Float, best: Float, on: Color, off: Color, modifier: Modifier = 
                 val angle = Math.toRadians(135.0 + 270.0 * part)
                 val way = Offset(cos(angle).toFloat(), sin(angle).toFloat())
                 val lit = shown > 0.005f && part <= shown
-                val long = when { i == mark -> 0.20f; lit -> 0.15f; else -> 0.10f }
-                drawLine(if (lit || i == mark) on else off, center + way * r, center + way * (r * (1 - long)), if (i == mark) 4.dp.toPx() else 3.dp.toPx(), StrokeCap.Round)
+                val long = when { i == mark -> 0.13f; lit -> 0.10f; else -> 0.07f }
+                drawLine(if (lit || i == mark) on else off, center + way * r, center + way * (r * (1 - long)), 1.5.dp.toPx(), StrokeCap.Butt)
             }
         }
         content()
@@ -112,7 +113,7 @@ fun Rounds(rounds: List<Round>, ink: Color, quiet: Color, modifier: Modifier = M
         rounds.forEachIndexed { i, round ->
             val tall = (size.height * round.speed / best * grown).coerceAtLeast(wide)
             val x = size.width - (rounds.size - i) * (wide + gap) + gap
-            drawRoundRect(if (i == rounds.lastIndex) ink else quiet, Offset(x, size.height - tall), androidx.compose.ui.geometry.Size(wide, tall), androidx.compose.ui.geometry.CornerRadius(wide / 2.6f))
+            drawRoundRect(if (i == rounds.lastIndex) ink else quiet, Offset(x, size.height - tall), androidx.compose.ui.geometry.Size(wide, tall), androidx.compose.ui.geometry.CornerRadius(1.dp.toPx()))
         }
     }
 }
@@ -127,12 +128,12 @@ fun Step(title: String, moment: Moment, last: Boolean = false, end: String? = nu
         val saffron = look.saffron
         val dot = when (moment) { Moment.DONE -> look.ink; Moment.NOW -> saffron; Moment.AHEAD -> look.rest; Moment.FAILED -> look.bad }
         Column(Modifier.width(28.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.width(3.dp).height(if (now) 10.dp else 6.dp))
+            Box(Modifier.width(1.dp).height(if (now) 8.dp else 5.dp))
             Box(
-                Modifier.size(if (now) 18.dp else 12.dp).drawBehind { if (now) drawCircle(Brush.radialGradient(listOf(saffron.copy(alpha = 0.55f), Color.Transparent), radius = size.width * 2.4f), size.width * 2.4f) }
+                Modifier.size(10.dp).drawBehind { if (now) drawCircle(saffron.copy(alpha = 0.35f), size.width * 0.95f, style = Stroke(1.5.dp.toPx())) }
                     .clip(CircleShape).background(dot),
             )
-            if (!last) Box(Modifier.padding(top = 6.dp).width(3.dp).weight(1f).clip(RoundedCornerShape(2.dp)).background(if (moment == Moment.DONE) look.ink.copy(alpha = 0.5f) else look.rest))
+            if (!last) Box(Modifier.padding(top = 8.dp).width(1.dp).weight(1f).background(if (moment == Moment.DONE) look.ink.copy(alpha = 0.5f) else look.rest))
         }
         Column(Modifier.weight(1f).padding(start = 16.dp, bottom = if (last) 0.dp else 26.dp)) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {

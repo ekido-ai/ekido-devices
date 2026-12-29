@@ -7,6 +7,8 @@ object Core {
     @JvmStatic external fun newSeed(): ByteArray?
     @JvmStatic external fun publicKey(seed: ByteArray): String?
     @JvmStatic external fun sign(seed: ByteArray, method: String, path: String, time: Long, body: ByteArray): String?
+    /** Takes personal details out of a text: `{"redacted": ..., "spans": [{"type": ...}]}`, all in UTF-8. The site runs the same code. */
+    @JvmStatic external fun strip(text: ByteArray): ByteArray?
     @JvmStatic external fun fileMatches(path: String, sha256: String, bytes: Long): Boolean
 }
 

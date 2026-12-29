@@ -1,5 +1,10 @@
 package xyz.ekido.app
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.runtime.key
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import android.content.Intent
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -88,38 +93,69 @@ fun rememberTasks(account: Account): Pair<Result<List<Task>>?, () -> Unit> {
 }
 private var known: List<Task>? = null
 
-/** One question, and the answers to it as cards. Each card shows the work itself. */
+/** The first screen is a tool: choose a task, say something, and the phone answers. Under it is what the owner has open. */
 @Composable
 fun Train(account: Account, trail: Trail) {
+    val context = LocalContext.current
     val (tasks, again) = rememberTasks(account)
-    // The cards take what is left of the screen. On a short screen, or with large letters, they keep their height and the page scrolls.
-    BoxWithConstraints(Modifier.fillMaxSize()) { val room = maxHeight
+    var chosen by rememberSaveable { mutableStateOf("") }
+    var asked by remember { mutableStateOf(Asked.last(context)) }
+    val drafts = remember { Draft.open(context) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Words(stringResource(R.string.home_title), style = Type.hero, top = 12.dp)
-        Spacer(Modifier.height(24.dp))
-        when {
-            tasks == null -> Waiting()
-            tasks.isFailure -> Problem(tasks.exceptionOrNull(), again)
-            else -> Cards(tasks.getOrThrow(), (room - 176.dp).coerceIn(440.dp, 600.dp)) { trail.go("task/${it.id}") }
+        val list = tasks?.getOrNull().orEmpty()
+        val task = list.firstOrNull { it.id == chosen } ?: list.firstOrNull()
+        if (task == null) { if (tasks == null) Waiting() else Problem(tasks.exceptionOrNull() ?: IOException(), again) }
+        else {
+            Choices(list, task) { chosen = it.id }
+            key(task.id) {
+                if (remember { Ask.ready(context) }) Try(task) { asked = Asked.add(context, it) }
+                else Box(Modifier.padding(horizontal = 16.dp).padding(top = 14.dp)) { TaskCard(task, 400.dp, shown = true) { trail.go("task/${task.id}") } }
+            }
+            Spacer(Modifier.height(12.dp))
+            Big(stringResource(R.string.train_on_yours)) { trail.go("bring/${task.id}") }
+            Quiet(stringResource(R.string.about_task)) { trail.go("task/${task.id}") }
         }
-        Spacer(Modifier.height(16.dp))
-    } }
+        val running = account.jobs.orEmpty().filter { it.running }
+        if (running.isNotEmpty() || drafts.isNotEmpty()) {
+            Heading(stringResource(R.string.go_on_with), top = 20.dp)
+            Spacer(Modifier.height(6.dp))
+            running.forEach { job -> Item(taskName(job.task, job.title), stage(job), job.part?.let { "${Math.round(it * 100)}%" }, look.saffronText, onClick = { trail.go("job/${job.id}") }) }
+            drafts.forEach { (id, count) -> Item(taskName(id, null), stringResource(R.string.draft_ready, count), onClick = { trail.go("bring/$id") }) }
+        }
+        if (asked.isNotEmpty()) {
+            Heading(stringResource(R.string.you_asked), top = 20.dp)
+            Spacer(Modifier.height(6.dp))
+            asked.forEach { Item(it.text, taskName(it.task, null), it.answer.lineSequence().first().take(14), look.ink) }
+        }
+        Heading(stringResource(R.string.live_jobs), top = 20.dp)
+        Spacer(Modifier.height(6.dp))
+        Item(stringResource(R.string.task_products), stringResource(R.string.job_29), "47/60", look.ink, onClick = { trail.go("story") })
+        Item(stringResource(R.string.task_reviews), stringResource(R.string.job_27), "76/100", look.soft)
+        Spacer(Modifier.height(20.dp))
+    }
 }
 
+/** The tasks side by side, in one word each. */
 @Composable
-private fun Cards(tasks: List<Task>, tall: Dp, open: (Task) -> Unit) {
-    if (tasks.isEmpty()) return
-    val pages = rememberPagerState { tasks.size }
-    val touch = LocalHapticFeedback.current
-    var before by remember { mutableIntStateOf(pages.settledPage) }
-    LaunchedEffect(pages.settledPage) { if (pages.settledPage != before) { before = pages.settledPage; touch.performHapticFeedback(HapticFeedbackType.TextHandleMove) } }
-    HorizontalPager(pages, Modifier.fillMaxWidth(), PaddingValues(start = 16.dp, end = 40.dp), pageSpacing = 12.dp, key = { tasks[it].id }) { page ->
-        TaskCard(tasks[page], tall, shown = pages.settledPage == page) { open(tasks[page]) }
+private fun Choices(tasks: List<Task>, now: Task, choose: (Task) -> Unit) =
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+        tasks.forEach { task ->
+            val on = task.id == now.id
+            Box(
+                Modifier.heightIn(min = 44.dp).clip(Corner).background(if (on) look.ink else Color.Transparent).border(1.dp, look.ink.copy(alpha = if (on) 0f else 0.16f), Corner)
+                    .selectable(on, role = Role.Tab) { choose(task) }.padding(horizontal = 16.dp), Alignment.Center,
+            ) { Text(shortName(task), color = if (on) look.paper else look.ink, style = Type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1) }
+        }
     }
-    Spacer(Modifier.height(16.dp))
-    Row(Modifier.padding(horizontal = 24.dp).clearAndSetSemantics { }, Arrangement.spacedBy(6.dp)) {
-        tasks.indices.forEach { Box(Modifier.width(if (it == pages.currentPage) 28.dp else 12.dp).height(5.dp).clip(CircleShape).background(if (it == pages.currentPage) look.ink else look.rest)) }
-    }
+
+@Composable
+private fun shortName(task: Task): String = when (task.id) {
+    "ticket-sorter-hinglish" -> stringResource(R.string.short_tickets)
+    "invoice-fields" -> stringResource(R.string.short_invoices)
+    "product-descriptions" -> stringResource(R.string.short_products)
+    "faq-bot-hinglish" -> stringResource(R.string.short_faq)
+    "review-sentiment" -> stringResource(R.string.short_reviews)
+    else -> task.title
 }
 
 @Composable
@@ -137,25 +173,23 @@ private fun TaskCard(task: Task, tall: Dp, shown: Boolean, open: () -> Unit) {
         while (letters < answer.length) { letters += if (answer.length > 24) 2 else 1; delay(28) }
     }
     val drawn by animateFloatAsState(if (seen) 1f else 0f, label = "answer")
-    Press(open, Modifier.fillMaxWidth().height(tall), shape = RoundedCornerShape(32.dp)) {
+    Press(open, Modifier.fillMaxWidth().height(tall), shape = CardCorner) {
         Column(Modifier.fillMaxSize().padding(22.dp)) {
-            Text(name, color = look.ink, style = Type.title.copy(fontSize = 27.sp, lineHeight = 31.sp), maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(name, color = look.ink, style = Type.title.copy(fontSize = 22.sp, lineHeight = 28.sp, letterSpacing = (-0.4).sp), maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(20.dp))
             if (input.isEmpty()) Spacer(Modifier.weight(1f))
             else Column(Modifier.weight(1f).fillMaxWidth().clearAndSetSemantics { contentDescription = "$input → $answer" }) {
-                Box(Modifier.padding(end = 28.dp).clip(RoundedCornerShape(22.dp, 22.dp, 22.dp, 6.dp)).background(look.rest).padding(horizontal = 18.dp, vertical = 14.dp)) {
-                    Text(input, color = look.ink, style = Type.body.copy(fontSize = 17.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
-                }
+                Text(input, Modifier.padding(end = 24.dp), look.soft, style = Type.body.copy(fontSize = 17.sp, lineHeight = 25.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
                 // Out of the message, and down to the answer.
-                Band(Modifier.padding(vertical = 6.dp).fillMaxWidth().height(112.dp), part = if (seen) 1f else 0f)
+                Band(Modifier.padding(vertical = 10.dp).fillMaxWidth().height(128.dp), part = if (seen) 1f else 0f)
                 Text(
                     answer.take(letters), Modifier.fillMaxWidth(), look.ink.copy(alpha = 0.4f + 0.6f * drawn), maxLines = 4, overflow = TextOverflow.Ellipsis,
-                    style = if (answer.length <= 12) Type.hero.copy(fontSize = 52.sp, lineHeight = 54.sp) else Type.body.copy(fontSize = 19.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold),
+                    style = if (answer.length <= 12) Type.hero.copy(fontSize = 42.sp, lineHeight = 46.sp) else Type.body.copy(fontSize = 19.sp, lineHeight = 26.sp, fontWeight = FontWeight.Medium),
                 )
             }
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Text(stringResource(R.string.example_passes, percent(task.floor)), color = look.soft, style = Type.small)
-                Box(Modifier.size(52.dp).clip(CircleShape).background(look.saffron), Alignment.Center) { Icon(painterResource(R.drawable.go_on), null, Modifier.size(24.dp), OnSaffron) }
+                Icon(painterResource(R.drawable.go_on), null, Modifier.size(24.dp), look.saffron)
             }
         }
     }
@@ -168,36 +202,21 @@ fun TaskPage(account: Account, trail: Trail, id: String) {
     val task = tasks?.getOrNull()?.firstOrNull { it.id == id }
     val action: (@Composable ColumnScope.() -> Unit)? = when {
         task == null -> null
-        !account.signedIn -> { { Big(stringResource(R.string.sign_in_to_train)) { trail.go("signin") } } }
-        account.team != null -> { {
-            Words(stringResource(R.string.add_examples_text), Modifier.padding(bottom = 12.dp), Type.small, look.soft)
-            Big(stringResource(R.string.add_examples)) { trail.go("site/train?recipe=$id") }
-        } }
-        else -> null
+        else -> { { Big(stringResource(R.string.add_examples)) { trail.go("bring/$id") } } }
     }
     Page(taskName(id, task?.title), trail::back, action) {
         if (task == null) { if (tasks == null) Waiting() else Problem(tasks.exceptionOrNull() ?: IOException(), again); return@Page }
         Try(task)
+        AboutTask(id) { trail.go("story") }
         Heading(stringResource(R.string.you_bring), top = 32.dp)
         Words(stringResource(R.string.sheet_text), color = look.soft)
         Spacer(Modifier.height(14.dp))
-        Sheet(task, SAMPLES[id].orEmpty())
+        Sheet(task)
         if (task.labels.isNotEmpty()) Words(stringResource(R.string.answers_allowed, task.labels.joinToString(", ")), style = Type.small, color = look.soft, top = 12.dp)
         Heading(stringResource(R.string.the_bar), top = 32.dp)
         Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(20.dp), Alignment.CenterVertically) {
             Text(percent(task.floor), color = look.ink, style = Type.number)
             Text(stringResource(R.string.bar_or_refund), Modifier.weight(1f), look.soft, style = Type.body)
-        }
-        Heading(stringResource(R.string.how_title))
-        listOf(R.string.how_1, R.string.how_2, R.string.how_3).forEachIndexed { i, step ->
-            Row(Modifier.padding(horizontal = 24.dp, vertical = 8.dp), Arrangement.spacedBy(16.dp)) {
-                Box(Modifier.size(32.dp).clip(CircleShape).background(look.raised), Alignment.Center) { Text("${i + 1}", color = look.ink, style = Type.small.copy(fontWeight = FontWeight.Bold)) }
-                Text(stringResource(step), Modifier.weight(1f).padding(top = 4.dp), look.ink, style = Type.body)
-            }
-        }
-        if (account.signedIn && account.team == null) {
-            Spacer(Modifier.height(24.dp))
-            if (account.person == null) { if (account.trouble != null) Problem(account.trouble) else Waiting() } else NewTeam(account)
         }
     }
 }
@@ -208,7 +227,7 @@ private fun label(text: String, labels: List<String>): String =
 
 /** The task, live: the owner types, and the model on this phone answers. Only where the phone already has a model. */
 @Composable
-private fun Try(task: Task) {
+private fun Try(task: Task, answered: (Question) -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -227,24 +246,24 @@ private fun Try(task: Task) {
         keyboard?.hide()
         scope.launch {
             attempt { Ask.ask(context, Platform.prompt(task.id, text), if (task.labels.isEmpty()) 80 else 8) }
-                .onSuccess { got -> val it = if (task.labels.isEmpty()) got else got?.let { a -> a.copy(text = label(a.text, task.labels)) }; if (it == null) problem = R.string.ask_busy else { said = it; touch.performHapticFeedback(HapticFeedbackType.LongPress) } }.onFailure { problem = R.string.ask_failed }
+                .onSuccess { got -> val it = if (task.labels.isEmpty()) got else got?.let { a -> a.copy(text = label(a.text, task.labels)) }; if (it == null) problem = R.string.ask_busy else { said = it; answered(Question(task.id, text.trim(), it.text)); touch.performHapticFeedback(HapticFeedbackType.LongPress) } }.onFailure { problem = R.string.ask_failed }
             busy = false
         }
     }
-    Spacer(Modifier.height(20.dp))
-    Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().lit(RoundedCornerShape(32.dp)).padding(vertical = 22.dp)) {
+    Spacer(Modifier.height(14.dp))
+    Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().lit(CardCorner).padding(vertical = 22.dp)) {
         val speak = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.takeIf { it.isNotBlank() }?.let { text = it.take(600); go() }
         }
         val ears = remember { Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN") }
         Row(Modifier.padding(start = 22.dp, end = 16.dp).fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
         BasicTextField(text, { text = it.take(600) }, Modifier.weight(1f).padding(top = 8.dp), textStyle = Type.lead.copy(fontSize = 22.sp, lineHeight = 29.sp, color = look.ink), cursorBrush = SolidColor(look.saffron), maxLines = 5)
-            Round(R.drawable.speak, stringResource(R.string.speak), fill = look.rest) { runCatching { speak.launch(ears) }.onFailure { problem = R.string.no_voice } }
+            Round(R.drawable.speak, stringResource(R.string.speak)) { runCatching { speak.launch(ears) }.onFailure { problem = R.string.no_voice } }
         }
         Band(Modifier.padding(vertical = 8.dp).fillMaxWidth().height(110.dp), part = if (busy || said != null) 1f else 0f, moving = busy)
         said?.let {
             SelectionContainer(Modifier.padding(horizontal = 22.dp)) {
-                Text(it.text.ifEmpty { stringResource(R.string.empty_answer) }, color = look.ink, style = if (it.text.length <= 14) Type.hero.copy(fontSize = 48.sp, lineHeight = 52.sp) else Type.body.copy(fontSize = 19.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold))
+                Text(it.text.ifEmpty { stringResource(R.string.empty_answer) }, color = look.ink, style = if (it.text.length <= 14) Type.hero.copy(fontSize = 48.sp, lineHeight = 52.sp) else Type.body.copy(fontSize = 19.sp, lineHeight = 27.sp, fontWeight = FontWeight.Medium))
             }
             Text(stringResource(R.string.asked_here, String.format(java.util.Locale.ENGLISH, "%.1f", it.milliseconds / 1000.0)), Modifier.padding(horizontal = 22.dp).padding(top = 10.dp), look.soft, style = Type.small)
         }
@@ -256,11 +275,12 @@ private fun Try(task: Task) {
 
 /** The first rows of the file someone would bring, with the two column names the server expects. */
 @Composable
-private fun Sheet(task: Task, rows: List<Pair<String, String>>) {
-    Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().lit(RoundedCornerShape(20.dp)).semantics(mergeDescendants = true) { }) {
+fun Sheet(task: Task) {
+    val rows = SAMPLES[task.id].orEmpty()
+    Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().lit(Corner).semantics(mergeDescendants = true) { }) {
         @Composable
         fun line(left: String, right: String, head: Boolean) = Row(Modifier.fillMaxWidth().background(if (head) look.rest else Color.Transparent).heightIn(min = 44.dp).padding(horizontal = 20.dp, vertical = 12.dp), Arrangement.spacedBy(16.dp)) {
-            val style = if (head) Type.small.copy(fontWeight = FontWeight.Bold) else Type.small
+            val style = if (head) Type.small.copy(fontWeight = FontWeight.Medium) else Type.small
             Text(left, Modifier.weight(0.58f), if (head) look.ink else look.soft, style = style, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Text(right, Modifier.weight(0.42f), look.ink, style = style, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }

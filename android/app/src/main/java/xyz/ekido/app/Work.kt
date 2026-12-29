@@ -29,6 +29,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -45,7 +46,7 @@ fun While(key: Any?, seconds: Long, block: suspend () -> Boolean) {
 }
 
 @Composable
-private fun stage(job: Job): String = stringResource(when (job.stage) {
+fun stage(job: Job): String = stringResource(when (job.stage) {
     "starting" -> R.string.stage_starting
     "training" -> R.string.stage_training
     "checking" -> R.string.stage_checking
@@ -65,7 +66,7 @@ private fun progress(job: Job): String {
 /** What trains now, big and saffron, and under it what is finished. Without an account this tab is the sign-in itself. */
 @Composable
 fun Models(account: Account, trail: Trail) {
-    if (!account.signedIn) { SignIn(account, title = stringResource(R.string.models_signed_out)) { }; return }
+    if (!account.signedIn) { SignIn(account, title = stringResource(R.string.models_signed_out), below = { RealJob { trail.go("story") } }) { }; return }
     val scope = rememberCoroutineScope()
     While(account.team?.id, 10) { account.refresh(); account.signedIn }
     val jobs = account.jobs
@@ -80,7 +81,7 @@ fun Models(account: Account, trail: Trail) {
                 running.forEach { Running(it) { trail.go("job/${it.id}") } }
                 if (models.isEmpty() && running.isEmpty()) {
                     Words(stringResource(R.string.no_models), style = Type.title, top = 12.dp)
-                    Band(Modifier.padding(vertical = 32.dp).fillMaxWidth().height(188.dp), part = 0f, thickness = 0.24f)
+                    Band(Modifier.padding(vertical = 32.dp).fillMaxWidth().height(188.dp), part = 0f, thickness = 0.20f)
                     Big(stringResource(R.string.train_model)) { trail.open(Tab.TRAIN) }
                 }
                 models.forEach { Model(it) { trail.go("job/${it.id}") } }
@@ -97,18 +98,18 @@ fun Models(account: Account, trail: Trail) {
 
 @Composable
 private fun Running(job: Job, open: () -> Unit) =
-    Press(open, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth(), shape = RoundedCornerShape(32.dp), fill = look.saffron) {
+    Press(open, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth(), shape = CardCorner, fill = look.saffron) {
         Column(Modifier.fillMaxWidth().padding(vertical = 24.dp)) {
             Text(taskName(job.task, job.title), Modifier.padding(horizontal = 24.dp), OnSaffron, style = Type.lead)
             job.part?.let { Text("${Math.round(it * 100)}%", Modifier.padding(horizontal = 24.dp), OnSaffron, style = Type.number) }
             Text(stage(job), Modifier.padding(horizontal = 24.dp), OnSaffron, style = Type.body)
-            Band(Modifier.padding(top = 16.dp).fillMaxWidth().height(112.dp), part = job.part ?: 0.12f, moving = true, band = OnSaffron, track = OnSaffron.copy(alpha = 0.16f))
+            Band(Modifier.padding(top = 16.dp).fillMaxWidth().height(112.dp), part = job.part ?: 0.12f, moving = true, band = OnSaffron, track = Color(0xFFD94400), second = Color.White)
         }
     }
 
 @Composable
 private fun Model(model: Job, open: () -> Unit) =
-    Press(open, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth(), shape = RoundedCornerShape(32.dp)) {
+    Press(open, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth(), shape = CardCorner) {
         Row(Modifier.fillMaxWidth().padding(24.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(taskName(model.task, model.title), color = look.ink, style = Type.lead.copy(fontSize = 20.sp))
@@ -135,7 +136,7 @@ fun JobPage(account: Account, trail: Trail, id: String) {
         val big = now.score ?: now.part?.toDouble()?.takeIf { now.running }
         if (big != null) Words(percent(big), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Type.number.copy(fontSize = 104.sp, lineHeight = 108.sp, letterSpacing = (-4).sp), top = 16.dp)
         Words(stage(now), style = Type.lead.copy(fontSize = 20.sp), top = if (big == null) 16.dp else 0.dp)
-        Band(Modifier.padding(vertical = 20.dp).fillMaxWidth().height(162.dp), part = if (now.stage == "refunded" || now.stage == "cancelled") 0f else now.part ?: 0.12f, moving = now.running, thickness = 0.24f)
+        Band(Modifier.padding(vertical = 20.dp).fillMaxWidth().height(162.dp), part = if (now.stage == "refunded" || now.stage == "cancelled") 0f else now.part ?: 0.12f, moving = now.running, thickness = 0.20f)
         Problem(error)
         Moments(now)
         if (now.floor != null) Note(if (now.score != null) stringResource(if (now.passed == true) R.string.bar_passed else R.string.bar_missed, percent(now.floor)) else stringResource(R.string.bar_needed, percent(now.floor)), top = 28.dp)
@@ -150,6 +151,15 @@ fun JobPage(account: Account, trail: Trail, id: String) {
             Spacer(Modifier.height(12.dp))
             Download(account, "ekido-model-${id.take(8)}.zip", stringResource(R.string.download_model), strong = now.serving != "ready") { uri, context, progress ->
                 context.contentResolver.openOutputStream(uri, "wt")!!.use { account.platform.saveModel(id, it, progress) }
+            }
+        }
+        // The server makes an invoice only for a payment that is held or settled.
+        val order = now.order
+        val team = account.team
+        if (order != null && team != null && (now.payment == "HELD" || now.payment == "SETTLED")) {
+            Spacer(Modifier.height(8.dp))
+            Download(account, "ekido-invoice-${id.take(8)}.pdf", stringResource(R.string.get_invoice), kind = "application/pdf") { uri, context, _ ->
+                context.contentResolver.openOutputStream(uri, "wt")!!.use { account.platform.saveInvoice(team.id, order, it) }
             }
         }
     }
@@ -193,14 +203,14 @@ private fun left(job: Job): String? {
 
 /** Asks where to put the file, then writes it there. */
 @Composable
-fun Download(account: Account, name: String, label: String, strong: Boolean = false, save: (Uri, android.content.Context, (Long, Long) -> Unit) -> Unit) {
+fun Download(account: Account, name: String, label: String, strong: Boolean = false, kind: String = "application/zip", save: (Uri, android.content.Context, (Long, Long) -> Unit) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var part by remember { mutableStateOf<Int?>(null) }
     var busy by remember { mutableStateOf(false) }
     var done by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Throwable?>(null) }
-    val choose = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+    val choose = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(kind)) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         busy = true
         error = null

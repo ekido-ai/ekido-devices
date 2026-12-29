@@ -74,7 +74,7 @@ fun AccountPage(account: Account, trail: Trail) {
             runCatching { context.startActivity(Intent(Settings.ACTION_APP_LOCALE_SETTINGS, Uri.fromParts("package", context.packageName, null))) }
         })
         if (account.signedIn) Item(stringResource(R.string.your_data), stringResource(R.string.your_data_short), onClick = { trail.go("data") })
-        Item(stringResource(R.string.help), onClick = { open(context, "/help") })
+        Item(stringResource(R.string.help), stringResource(R.string.help_short), onClick = { trail.go("help") })
         Item(stringResource(R.string.privacy), onClick = { open(context, "/privacy") })
         Item(stringResource(R.string.terms), onClick = { open(context, "/terms") })
         if (account.signedIn) {

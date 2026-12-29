@@ -1,4 +1,5 @@
 /target
+/android/native/target
 /windows/src-tauri/target
 /windows/src-tauri/gen
 /android/.gradle

@@ -15,12 +15,17 @@ data class Person(val email: String, val teams: List<Team>)
 data class Member(val id: String, val email: String, val role: String, val invited: Boolean)
 data class Key(val id: String, val name: String, val mode: String, val prefix: String, val lastUsed: String?)
 data class Task(val id: String, val title: String, val kind: String, val input: String, val answer: String, val labels: List<String>, val floor: Double, val terms: String)
+/** A price for one set of examples. The amounts are in paise. */
+data class Price(val id: String, val total: Long, val training: Long, val gst: Long, val minutes: Int, val terms: String)
+/** What Razorpay needs to take the payment. [key] is its public key, not a secret. */
+data class Order(val id: String, val gateway: String, val key: String, val paise: Long, val currency: String)
+data class Paid(val status: String, val job: String?, val error: String?)
 data class Plan(val id: String, val name: String, val totalPaise: Long, val jobs: Int, val requests: Int, val seats: Int)
 
 data class Job(
     val id: String, val task: String?, val title: String?, val stage: String, val done: Int, val total: Int?, val moved: Int,
     val floor: Double?, val score: Double?, val passed: Boolean?, val ready: Boolean, val serving: String?, val servingKey: String?,
-    val waiting: Boolean, val speed: Double?, val checked: Int?, val toCheck: Int?, val payment: String?, val paise: Long, val finished: String?,
+    val waiting: Boolean, val speed: Double?, val checked: Int?, val toCheck: Int?, val payment: String?, val paise: Long, val finished: String?, val order: String?,
 ) {
     val running get() = stage == "starting" || stage == "training" || stage == "checking"
     /** How far the step it is in has come, or null when nobody can tell. */
@@ -76,6 +81,21 @@ class Platform(private val store: Store) {
     fun job(job: String): Job = job(JSONObject(call("GET", "/jobs/${id(job)}")))
     fun models(team: String): List<Job> = JSONArray(call("GET", "/orgs/${id(team)}/models")).map(::job).filter { it.ready && it.passed != false && it.stage != "refunded" && it.stage != "cancelled" }
 
+    /** Sends the cleaned rows and gives back the id they are kept under. */
+    fun upload(team: String, task: Task, train: List<Clean>, test: List<Clean>, removed: Map<String, Int>): String {
+        fun rows(list: List<Clean>) = JSONArray().apply { list.forEach { put(JSONObject().put(task.input, it.input).put(task.answer, it.answer)) } }
+        val body = JSONObject().put("recipe_id", task.id).put("train", rows(train)).put("test", rows(test)).put("redactions", JSONObject(removed))
+        return JSONObject(call("POST", "/orgs/${id(team)}/datasets", body)).getString("dataset_id")
+    }
+    fun price(team: String, dataset: String): Price = JSONObject(call("POST", "/orgs/${id(team)}/quotes", JSONObject().put("dataset_id", dataset))).let {
+        Price(it.getString("quote_id"), it.getLong("total_paise"), it.getLong("training_paise"), it.getLong("gst_paise"), it.optInt("eta_minutes"), it.optJSONObject("quality_terms")?.text("plain_words") ?: "")
+    }
+    fun pay(price: String): Order = JSONObject(call("POST", "/quotes/${id(price)}/orders")).let {
+        Order(it.getString("order_id"), it.getString("gateway_order_id"), it.getString("key_id"), it.getLong("amount_paise"), it.getString("currency"))
+    }
+    fun order(order: String): Paid = JSONObject(call("GET", "/orders/${id(order)}")).let { Paid(it.getString("status"), it.text("job_id"), it.text("error")) }
+    fun start(team: String, price: String): String = JSONObject(call("POST", "/orgs/${id(team)}/jobs", JSONObject().put("quote_id", price))).getString("job_id")
+
     fun plans(): List<Plan> = JSONObject(call("GET", "/plans")).getJSONArray("plans").map {
         Plan(it.getString("id"), it.getString("name"), it.getLong("monthly_total_paise"), it.getInt("jobs_included"), it.getInt("requests_included"), it.getInt("seats"))
     }
@@ -88,6 +108,7 @@ class Platform(private val store: Store) {
     fun deleteMe() { call("DELETE", "/me") }
 
     fun saveModel(model: String, to: OutputStream, progress: (Long, Long) -> Unit) = save("/models/${id(model)}/download", to, progress)
+    fun saveInvoice(team: String, order: String, to: OutputStream) = save("/orgs/${id(team)}/invoices/${id(order)}", to) { _, _ -> }
     fun saveMyData(to: OutputStream) = save("/me/data-export", to) { _, _ -> }
 
     private fun save(path: String, to: OutputStream, progress: (Long, Long) -> Unit) = open("GET", path, null, null) { connection ->
@@ -149,19 +170,8 @@ class Platform(private val store: Store) {
     }
 
     private fun read(input: InputStream?): String {
-        val bytes = input?.use { it.readNBytesUpTo(4_000_000) } ?: return ""
+        val bytes = input?.use { it.readBytesUpTo(4_000_000) } ?: return ""
         return String(bytes)
-    }
-
-    private fun InputStream.readNBytesUpTo(most: Int): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
-        val buffer = ByteArray(16 * 1024)
-        while (true) {
-            val n = read(buffer)
-            if (n < 0) return out.toByteArray()
-            out.write(buffer, 0, n)
-            if (out.size() > most) throw IOException("answer too long")
-        }
     }
 
     private fun person(text: String): Person {
@@ -179,7 +189,7 @@ class Platform(private val store: Store) {
             quality?.real("floor"), quality?.real("score"), if (quality == null || quality.isNull("passed")) null else quality.getBoolean("passed"),
             it.optBoolean("model_ready"), it.text("serving"), it.text("serving_key"),
             timing?.optBoolean("waiting_for_device") ?: false, timing?.real("steps_per_second"), check?.whole("done"), check?.whole("total"),
-            payment?.text("status"), payment?.optLong("amount_paise") ?: 0, it.text("finished_at"),
+            payment?.text("status"), payment?.optLong("amount_paise") ?: 0, it.text("finished_at"), payment?.text("order_id"),
         )
     }
 
@@ -213,5 +223,17 @@ class Platform(private val store: Store) {
 
         /** A model was trained on its task's own prompt, so a plain sentence is put into that shape (the site does the same: try-model.ts). */
         fun prompt(task: String?, value: String): String = PROMPTS[task]?.let { (ask, input, answer) -> "$ask\n$input: ${value.trim()}\n$answer:" } ?: value.trim()
+    }
+}
+
+/** The whole stream, unless it is longer than anything that belongs here. */
+fun InputStream.readBytesUpTo(most: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(16 * 1024)
+    while (true) {
+        val n = read(buffer)
+        if (n < 0) return out.toByteArray()
+        out.write(buffer, 0, n)
+        if (out.size() > most) throw IOException("too long")
     }
 }
