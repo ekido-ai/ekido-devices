@@ -136,6 +136,31 @@ mod tests {
         }
     }
 
+    /// The same receipt and hashes are in ekido-platform, `tests/test_bulk_runs.py`: both sides must agree on every byte.
+    #[test]
+    fn the_platform_makes_the_same_hashes() {
+        let kept = Receipt {
+            public_key: "KEY".into(),
+            nonce: "0123456789abcdef0123456789abcdef".into(),
+            signature: "SIG".into(),
+            body_sha256: "b".repeat(64),
+            ..receipt()
+        };
+        let rejected = Receipt {
+            accepted: false,
+            milli_paise: 0,
+            ..kept.clone()
+        };
+        assert_eq!(
+            terms_hash("r1", &"a".repeat(64), 128, 250, ["one", "दो"]),
+            "530501cb14cb980718588fbf0ebc47f69de03ec84b5bad8820588aea9de6f657"
+        );
+        assert_eq!(
+            verdict_hash("r1", &[kept, rejected], ["x", "यह"]),
+            "19a29dd8e616188812d627544565f2c261f18ebaad154f6ec60a51777a467543"
+        );
+    }
+
     #[test]
     fn the_hashes_change_with_everything_they_cover() {
         let terms =
