@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="channel">चार्जिंग के समय काम</string>
+    <string name="starting">शुरू हो रहा है</string>
+    <string name="paused">आपने रोका है</string>
+    <string name="no_charger">चार्जर लगाते ही काम शुरू होगा</string>
+    <string name="no_wifi">वाई-फ़ाई का इंतज़ार है</string>
+    <string name="warm">फ़ोन को ठंडा होने दे रहे हैं</string>
+    <string name="looking">तैयार है। अभी कोई काम नहीं है</string>
+    <string name="downloading">AI मॉडल आ रहा है: %1$d%%</string>
+    <string name="work_descriptions">प्रोडक्ट के विवरण लिखे जा रहे हैं</string>
+    <string name="offline">Ekido से संपर्क नहीं हो रहा। थोड़ी देर में फिर कोशिश होगी</string>
+    <string name="blocked">यह फ़ोन अब हिस्सा नहीं ले सकता</string>
+    <string name="too_old">इस काम के लिए इस फ़ोन की चिप पुरानी है</string>
+    <string name="today">आज की कमाई</string>
+    <string name="week">इस हफ़्ते</string>
+    <string name="total">जुड़ने के बाद से</string>
+    <plurals name="rows">
+        <item quantity="one">%1$d लाइन पूरी हुई</item>
+        <item quantity="other">%1$d लाइनें पूरी हुईं</item>
+    </plurals>
+    <string name="pause">रोकें</string>
+    <string name="resume">फिर शुरू करें</string>
+    <string name="test_money">अभी यह टेस्ट का पैसा है। इसे निकाला नहीं जा सकता।</string>
+    <string name="join_title">चार्ज होते समय आपका फ़ोन कमा सकता है</string>
+    <string name="join_text">Ekido इसे AI के छोटे-छोटे काम देता है। काम सिर्फ़ चार्जर पर, वाई-फ़ाई पर और फ़ोन ठंडा रहने तक चलता है।</string>
+    <string name="join_hint">इनवाइट कोड</string>
+    <string name="join_button">जुड़ें</string>
+    <string name="join_small">पहली बार वाई-फ़ाई से लगभग 500 MB का AI मॉडल आएगा। Ekido आपकी फ़ोटो, मैसेज या दूसरे ऐप कभी नहीं खोलता।</string>
+    <string name="join_bad">यह कोड नहीं चला। नया कोड माँगें।</string>
+    <string name="join_offline">Ekido से संपर्क नहीं हुआ। इंटरनेट देखकर फिर कोशिश करें।</string>
+</resources>

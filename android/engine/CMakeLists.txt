@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.22)
+project(ekidoengine CXX C)
+
+# The same llama.cpp version as our server (ekido-infra, models.lock.json). For a local copy: -DFETCHCONTENT_SOURCE_DIR_LLAMA=<folder>.
+include(FetchContent)
+set(BUILD_SHARED_LIBS OFF)
+foreach(part COMMON TESTS TOOLS EXAMPLES SERVER APP UI)
+  set(LLAMA_BUILD_${part} OFF CACHE BOOL "" FORCE)
+endforeach()
+set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+set(GGML_LLAMAFILE OFF CACHE BOOL "" FORCE)
+# Needs a chip from about 2018 or newer; the app checks for it and says so on an older phone.
+set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16" CACHE STRING "" FORCE)
+FetchContent_Declare(llama GIT_REPOSITORY https://github.com/ggml-org/llama.cpp GIT_TAG b1b770d90d94cad9e9ea5b993bdbc383a522fb28)
+FetchContent_MakeAvailable(llama)
+
+add_library(ekidoengine SHARED engine.cpp)
+target_link_libraries(ekidoengine PRIVATE llama log)
+target_link_options(ekidoengine PRIVATE -Wl,-z,max-page-size=16384 -Wl,--exclude-libs,ALL)
