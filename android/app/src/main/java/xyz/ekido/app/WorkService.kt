@@ -52,6 +52,7 @@ class WorkService : Service() {
     @Volatile private var running = true
     @Volatile private var condition = Condition(false, false, 0, 0)
     private var warm = false
+    private var shown = 0L
 
     private val battery = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = measure(intent)
@@ -121,6 +122,10 @@ class WorkService : Service() {
 
     private fun show(now: Now) {
         if (now == Live.now) return
+        // Android drops the updates of an app that sends too many, and a fast download would.
+        val time = System.nanoTime()
+        if (now.step == Step.DOWNLOADING && Live.now.step == Step.DOWNLOADING && time - shown < 1_000_000_000) return
+        shown = time
         Live.set(now)
         getSystemService(NotificationManager::class.java).notify(1, notification())
     }
