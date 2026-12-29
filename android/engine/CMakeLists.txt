@@ -29,7 +29,7 @@ target_link_libraries(ekidoanswers PRIVATE llama)
 if(ANDROID)
   target_link_libraries(ekidoanswers PRIVATE log)
 else()  # the test on an ARM Linux machine, see test/check.py
-  find_package(JNI REQUIRED)
+  find_package(JNI REQUIRED COMPONENTS JVM)
   find_package(OpenMP REQUIRED)
   target_include_directories(ekidoanswers PRIVATE test/include ${JNI_INCLUDE_DIRS})
   add_library(neuron SHARED test/neuron.cpp)
