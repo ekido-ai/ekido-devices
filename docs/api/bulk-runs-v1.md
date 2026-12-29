@@ -40,7 +40,8 @@ An empty list means the team has no model yet: send them to the Train page.
 {"model_id": "sample-product-descriptions", "file_name": "listings.csv", "csv": "attributes\n\"name: t-shirt; ...\"\n"}
 ```
 
-At most 2 MB and `max_rows` rows. The file needs a header row with the model's `input_column`; other columns are kept in the results.
+At most 2 MB and `max_rows` rows. The file needs a header row with the model's `input_column`. For now that is the only column
+allowed, and every row must be one from the sample file: any of them, in any order.
 The answer (201) is a run with status `quoted`.
 
 ### A run
@@ -56,7 +57,7 @@ The answer (201) is a run with status `quoted`.
 ```
 
 - `seconds_left` is an estimate, and `null` until there is enough to go on. Show "working it out", never a made-up time.
-- `preview` has the first finished rows, 20 at most. Treat the text as untrusted: show it as text, never as HTML.
+- `preview` has the first finished rows, 20 at most. It is empty in the list of runs. Treat the text as untrusted: show it as text, never as HTML.
 - `rows_done` can pause for a while when phones are busy or unplugged. It never goes down.
 
 | Status | Meaning | Comes next |
@@ -74,12 +75,13 @@ Same shape as the rest of the API: `{"error": "CODE", "detail": "A sentence that
 
 | Status | Code | When |
 |---|---|---|
-| 401 | `SIGN_IN_REQUIRED` | Not signed in |
+| 401 | `SIGN_IN_REQUIRED` | Not signed in. An API key gets 403 with the same code |
 | 403 | `SAMPLE_DATA_ONLY` | The file isn't one of our samples |
 | 404 | `NOT_FOUND` | No such run, model or team, or it belongs to someone else |
 | 409 | `NOT_READY` | Results asked for before `done`, or a start or cancel that no longer fits the status |
 | 413 | `TOO_LARGE` | Over 2 MB |
 | 422 | `ROWS_INVALID` | No header, wrong column, no rows, or too many |
+| 429 | `RATE_LIMITED` | The team has 10 open runs. Finish or cancel one first |
 | 503 | `DEVICES_UNAVAILABLE` | The device service is down. Nothing is lost; try again |
 
 ## Trying it
