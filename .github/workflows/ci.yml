@@ -148,6 +148,39 @@ jobs:
           export JAVA_HOME="$JAVA_HOME_21_X64"
           bash gradlew --no-daemon --console=plain :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 
+  # GitHub's own CodeQL setup can't read Kotlin without building it. This job builds it, and fails if the scan finds something.
+  scan-app:
+    name: Scan the app's Kotlin
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: java-kotlin
+          build-mode: manual
+          queries: security-extended
+      - name: Build the Kotlin code
+        working-directory: android
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          bash get-font.sh
+          bash gradlew --no-daemon --no-build-cache --console=plain -Pkotlin.compiler.execution.strategy=in-process :app:compileDebugKotlin
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          upload: never
+          output: scan
+      - name: Fail if it found something new
+        run: |
+          files=$(find scan -name '*.sarif'); test -n "$files"
+          jq -r '.runs[].results[] | .locations[0].physicalLocation as $at | "\(.ruleId) \($at.artifactLocation.uri) line \($at.region.startLine)"' $files | sort -u > found.txt
+          grep -v '^#' android/scan-known.txt | grep . > known.txt
+          echo "Looked at before:"; grep -wFf known.txt found.txt || true
+          echo "New:"; if grep -vwFf known.txt found.txt; then exit 1; fi
+          echo "none"
+
   engine:
     name: Phone engine (ARM, NPU played by a stand-in)
     runs-on: ubuntu-24.04-arm
