@@ -17,6 +17,8 @@
         android:networkSecurityConfig="@xml/network"
         android:supportsRtl="true"
         android:theme="@style/Ekido">
+        <!-- MediaTek's own library for its NPU. Without it the app works on the CPU. -->
+        <uses-native-library android:name="libneuronusdk_adapter.mtk.so" android:required="false" />
         <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

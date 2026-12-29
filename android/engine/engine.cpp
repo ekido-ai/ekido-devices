@@ -29,7 +29,7 @@ constexpr int kSlots = 16;  // measured on a Cortex-A78 phone: 16 rows at once i
 constexpr int kMaxContext = 16384;
 constexpr int kThreads = 4;
 
-int main_core = -1;
+int core_of[kThreads] = {-1, -1, -1, -1};  // of each thread of a group; 0 is the one that calls the library
 
 bool stay_on(int core) {
     cpu_set_t set;
@@ -53,12 +53,33 @@ void use_fast_cores(ggml_threadpool_params& params) {
     if (cores.size() < kThreads) return;
     std::sort(cores.begin(), cores.end());
     // The library hands the cores to the helpers in order and leaves the last one to the thread that calls it.
-    int last = 0;
-    for (int i = 0; i < kThreads; i++) last = std::max(last, cores[i].second);
-    if (!stay_on(last)) return;
-    main_core = last;
-    for (int i = 0; i < kThreads; i++) params.cpumask[cores[i].second] = true;
+    int chosen[kThreads];
+    for (int i = 0; i < kThreads; i++) chosen[i] = cores[i].second;
+    std::sort(chosen, chosen + kThreads);
+    if (!stay_on(chosen[kThreads - 1])) return;
+    for (int i = 0; i < kThreads; i++) {
+        core_of[i] = chosen[(i + kThreads - 1) % kThreads];
+        params.cpumask[chosen[i]] = true;
+    }
     params.strict_cpu = true;
+}
+
+// Android forgets which cores the threads chose whenever the app comes to the front or leaves it. So every thread of a group takes its
+// core again from time to time; it costs a small fraction of a millisecond.
+void take_cores(ggml_threadpool* threads) {
+    if (core_of[0] < 0) return;
+    alignas(16) char memory[16384];
+    ggml_context* ctx = ggml_init({sizeof(memory), memory, false});
+    if (ctx == nullptr) return;
+    ggml_tensor* one = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);
+    ggml_set_f32(one, 0);
+    ggml_cgraph* graph = ggml_new_graph_custom(ctx, 4, false);
+    ggml_build_forward_expand(graph, ggml_map_custom1(ctx, one, [](ggml_tensor*, const ggml_tensor*, int thread, int, void*) { stay_on(core_of[thread]); }, GGML_N_TASKS_MAX, nullptr));
+    ggml_cplan plan = ggml_graph_plan(graph, kThreads, threads);
+    std::vector<uint8_t> work(plan.work_size);
+    plan.work_data = work.data();
+    ggml_graph_compute(graph, &plan);
+    ggml_free(ctx);
 }
 
 // The model and its helper threads. Without threads of its own, llama.cpp starts new ones for every word, which was up to 2.5 times slower on a phone.
@@ -149,7 +170,8 @@ bool answer(const Loaded& loaded, Row* rows, int count, int max_tokens) {
     int64_t read = 0, scoring = 0;
     std::vector<float> states;
     std::vector<llama_token> picked;
-    while (batch.n_tokens > 0) {
+    for (int step = 0; batch.n_tokens > 0; step++) {
+        if (step % 16 == 0) take_cores(loaded.threads);
         if (stop_now || llama_decode(context, batch) != 0) {
             ok = false;
             break;
@@ -217,7 +239,6 @@ struct NpuWork {
 
 void answer_lane(const Loaded& loaded, NpuWork& work, int lane) {
     std::lock_guard<std::mutex> computing(loaded.npu->cpu);
-    if (main_core >= 0) stay_on(main_core);
     ekido_lane = lane;
     std::vector<Row>& rows = work.rows;
     const llama_vocab* vocab = llama_model_get_vocab(loaded.model);
@@ -279,6 +300,10 @@ void answer_lane(const Loaded& loaded, NpuWork& work, int lane) {
             add(batch, slot[i].next, slot[i].at, i, 1, true);
         }
         const auto reading = ggml_time_us();
+        if (steps % 8 == 0) {
+            take_cores(loaded.lanes[lane]);
+            take_cores(loaded.threads);
+        }
         if (stop_now || llama_decode(context, batch) != 0 || loaded.npu->failed) { ok = false; break; }
         decoding += (ggml_time_us() - reading) / 1e6;
         steps++;
@@ -371,7 +396,6 @@ Loaded* open_model(const char* path, const char* saved = nullptr) {
 bool run_rows(const Loaded& loaded, const std::vector<std::string>& prompts, int max_tokens, std::vector<Row>& rows) {
     const llama_vocab* vocab = llama_model_get_vocab(loaded.model);
     const int count = static_cast<int>(prompts.size());
-    if (main_core >= 0) stay_on(main_core);
     rows.assign(count, Row{});
     for (int i = 0; i < count; i++) {
         const auto length = static_cast<int>(prompts[i].size());

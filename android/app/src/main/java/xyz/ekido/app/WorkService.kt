@@ -1,5 +1,6 @@
 package xyz.ekido.app
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -126,14 +127,17 @@ class WorkService : Service() {
 
     private fun work() {
         if (!Engine.supported()) return show(Now(Step.TOO_OLD))
-        var loaded: Pair<File, Long>? = null
+        var loaded: Loaded? = null
+        var ahead: Piece? = null  // asked for together with others, but it is another kind of work: it comes next
         var idle = FIRST_WAIT
-        fun unload() { loaded?.let { Engine.free(it.second) }; loaded = null }
+        fun unload() { loaded?.let { Engine.free(it.model) }; loaded = null }
         try {
             while (running) {
                 val blocker = blocker()
                 if (blocker != null) {
                     unload()
+                    ahead?.let { giveBack(it) }
+                    ahead = null
                     if (wake.isHeld) wake.release()
                     show(Now(blocker))
                     pause(10 * 60_000)
@@ -143,7 +147,8 @@ class WorkService : Service() {
                 wake.acquire(15 * 60_000)
                 try {
                     if (Live.me == null) Live.set(api.me())
-                    val piece = api.lease(condition, models.have())
+                    val piece = ahead ?: api.lease(condition, models.have())
+                    ahead = null
                     if (piece == null) {
                         show(Now(Step.LOOKING))
                         if (idle > 2 * 60_000) unload()
@@ -154,18 +159,32 @@ class WorkService : Service() {
                     }
                     idle = FIRST_WAIT
                     val end = System.currentTimeMillis() + piece.deadlineSeconds * 1000L
+                    val pieces = mutableListOf(piece)
                     try {
                         val file = models.get(piece.model, { show(Now(Step.DOWNLOADING, percent = it)) }, { blocker() == null && System.currentTimeMillis() < end })
-                        if (file != null && loaded?.first != file) {
+                        if (file == null) { giveBack(piece); continue }
+                        if (loaded?.file != file) {
                             unload()
                             show(Now(Step.WORKING, piece.label))
-                            val model = Engine.load(file.path)
-                            if (model == 0L) throw IOException("the model could not be loaded")
-                            loaded = file to model
+                            loaded = open(file)
                         }
-                        if (file == null || !answer(piece, loaded!!.second)) giveBack(piece)
+                        // The NPU is at its best with many rows at once, so the phone asks for more of the same work.
+                        val rows = Engine.rows(loaded!!.model)
+                        while (pieces.sumOf { it.prompts.size } < rows && blocker() == null) {
+                            val more = api.lease(condition, models.have(), pieces) ?: break
+                            if (more.model == piece.model && more.maxTokens == piece.maxTokens) pieces += more else { ahead = more; break }
+                        }
+                        if (!answer(pieces, loaded!!)) {
+                            if (blocker() == null && loaded!!.npu) {
+                                // The NPU gave up on work the CPU can do.
+                                Log.w(TAG, "the NPU failed, going on with the CPU")
+                                npuFailed(file)
+                                unload()
+                            }
+                            pieces.forEach { giveBack(it) }
+                        }
                     } catch (e: IOException) {
-                        giveBack(piece, "error")
+                        pieces.forEach { giveBack(it, "error") }
                         throw e
                     }
                 } catch (e: Refused) {
@@ -184,14 +203,59 @@ class WorkService : Service() {
         }
     }
 
-    private fun answer(piece: Piece, model: Long): Boolean {
-        show(Now(Step.WORKING, piece.label))
+    private class Loaded(val file: File, val model: Long, val npu: Boolean)
+
+    /** Opens the model, on the NPU if the phone has one we know, has the room, and didn't fail with this model before. */
+    private fun open(file: File): Loaded {
+        val memory = ActivityManager.MemoryInfo().also { getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
+        val tried = File(file.path + ".npu-tried")
+        val times = if (tried.exists()) tried.readText().toIntOrNull() ?: NPU_TRIES else 0
+        if (memory.availMem > NPU_ROOM && times < NPU_TRIES) {
+            // Written before and removed after the first answers: if the phone's library takes the app down, it isn't tried for ever.
+            tried.writeText("${times + 1}")
+            val model = Engine.load(file.path, file.path + ".npu")
+            if (model != 0L) {
+                val npu = Engine.rows(model) > 16
+                if (!npu) npuFailed(file)
+                return Loaded(file, model, npu)
+            }
+        }
+        val model = Engine.load(file.path, null)
+        if (model == 0L) throw IOException("the model could not be loaded")
+        return Loaded(file, model, false)
+    }
+
+    private fun npuFailed(file: File) = File(file.path + ".npu-tried").writeText("$NPU_TRIES")
+
+    /** Answers all the pieces together. False when it was stopped or the engine failed. */
+    private fun answer(pieces: List<Piece>, loaded: Loaded): Boolean {
+        show(Now(Step.WORKING, pieces[0].label))
         val before = condition
-        val tokens = IntArray(piece.prompts.size)
+        val prompts = pieces.flatMap { it.prompts }
+        val tokens = IntArray(prompts.size)
         val start = System.nanoTime()
-        val answers = Engine.run(model, Array(piece.prompts.size) { piece.prompts[it].toByteArray() }, piece.maxTokens, tokens)?.map { String(it) } ?: return false
+        val answers = Engine.run(loaded.model, Array(prompts.size) { prompts[it].toByteArray() }, pieces[0].maxTokens, tokens)?.map { String(it) } ?: return false
         val milliseconds = (System.nanoTime() - start) / 1_000_000
-        record(piece, tokens.sum(), milliseconds, before)
+        if (loaded.npu) File(loaded.file.path + ".npu-tried").delete()
+        record(prompts.size, tokens.sum(), milliseconds, before, loaded.npu)
+        var from = 0
+        for (piece in pieces) {
+            val to = from + piece.prompts.size
+            try {
+                send(piece, answers.subList(from, to), tokens.copyOfRange(from, to), milliseconds * piece.prompts.size / prompts.size)
+            } catch (e: Refused) {
+                // One piece that came too late must not cost the others.
+                if (e.code != "LEASE_ENDED") throw e
+                Log.w(TAG, "a piece came too late")
+            }
+            from = to
+        }
+        Live.set(api.me())
+        rest(milliseconds)
+        return true
+    }
+
+    private fun send(piece: Piece, answers: List<String>, tokens: IntArray, milliseconds: Long) {
         // Sending the same result again is safe, and it isn't paid twice.
         for (attempt in 1..3) {
             try {
@@ -202,9 +266,6 @@ class WorkService : Service() {
                 pause(attempt * 3_000L)
             }
         }
-        Live.set(api.me())
-        rest(milliseconds)
-        return true
     }
 
     /** A warm phone works at a slower, steady pace, so it doesn't run hot, stop and start again. */
@@ -237,11 +298,11 @@ class WorkService : Service() {
     }
 
     /** Speed, heat and battery, for us to learn what a phone can do. Kept on the phone; no row's text is in it. */
-    private fun record(piece: Piece, tokens: Int, milliseconds: Long, before: Condition) {
-        val file = File(filesDir, "measurements.csv")
+    private fun record(rows: Int, tokens: Int, milliseconds: Long, before: Condition, npu: Boolean) {
+        val file = File(filesDir, "speed.csv")
         if (file.length() > 1_000_000) file.delete()
-        if (!file.exists()) file.writeText("time,rows,tokens,milliseconds,battery_percent,battery_temp_dc\n")
-        file.appendText("${System.currentTimeMillis() / 1000},${piece.prompts.size},$tokens,$milliseconds,${before.percent},${before.temperature}\n")
+        if (!file.exists()) file.writeText("time,rows,tokens,milliseconds,battery_percent,battery_temp_dc,engine\n")
+        file.appendText("${System.currentTimeMillis() / 1000},$rows,$tokens,$milliseconds,${before.percent},${before.temperature},${if (npu) "npu" else "cpu"}\n")
     }
 
     private fun notification(): Notification {
@@ -257,6 +318,8 @@ class WorkService : Service() {
         private const val CHANNEL = "work"
         private const val TOO_WARM = 400  // tenths of a degree, the server's limit too
         private const val COOL_AGAIN = 380  // many phones report whole degrees, and one that charges with its screen on may never get under 37
+        private const val NPU_TRIES = 2
+        private const val NPU_ROOM = 2_500_000_000L  // the NPU's copy of the weights and the memory for 256 rows
         private const val FIRST_WAIT = 30_000L
         private const val LONGEST_WAIT = 10 * 60_000L
 

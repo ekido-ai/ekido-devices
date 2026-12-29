@@ -39,8 +39,11 @@ class Api(private val store: Store) {
         return Me(part("today"), part("week"), part("total"))
     }
 
-    fun lease(condition: Condition, models: List<String>): Piece? {
-        val answer = call("POST", "/v1/work/lease", JSONObject().put("condition", condition.json()).put("models", JSONArray(models))) ?: return null
+    /** The next piece. [held] are the pieces this phone already has in hand. */
+    fun lease(condition: Condition, models: List<String>, held: List<Piece> = emptyList()): Piece? {
+        val body = JSONObject().put("condition", condition.json()).put("models", JSONArray(models))
+        if (held.isNotEmpty()) body.put("held", JSONArray(held.map { it.id }))
+        val answer = call("POST", "/v1/work/lease", body) ?: return null
         val rows = answer.getJSONArray("rows")
         val model = answer.getJSONObject("model")
         return Piece(
