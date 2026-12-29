@@ -406,7 +406,7 @@ async fn a_made_up_answer_is_found_and_not_paid() {
 #[actix_web::test]
 async fn a_finished_run_can_be_proven_and_a_changed_answer_is_found() {
     let (app, store) = service!();
-    let run = start(&app, &store, 7, 1).await;
+    let run = start(&app, &store, 18, 1).await;
     let proof = format!("/internal/runs/{run}/proof");
     let early = ours(&app, "GET", &proof, Value::Null).await;
     assert_eq!((early.0, &early.1["error"]), (409, &json!("RUN_NOT_DONE")));
@@ -440,11 +440,11 @@ async fn a_finished_run_can_be_proven_and_a_changed_answer_is_found() {
     assert_eq!((&liar.device_id, liar.milli_paise), (&phones[0].id, 0));
     assert!(first["milli_paise"].get(&phones[0].id).is_none());
     let paid: u64 = receipts.iter().map(|r| r.milli_paise).sum();
-    assert_eq!(paid, 12 * 250);
+    assert_eq!(paid, (16 + 16 + 2) * 250);
 
     // Both hashes can be made again from what the customer and the phones hold.
     let id = run.to_string();
-    let rows = prompts(7);
+    let rows = prompts(18);
     let answers: Vec<_> = rows.iter().map(|p| format!("answer to {p}")).collect();
     assert_eq!(
         first["terms_hash"],
