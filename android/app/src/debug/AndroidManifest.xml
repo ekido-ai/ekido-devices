@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Only adb has this permission, so no other app can ask for a picture. -->
+        <receiver android:name=".Shot" android:exported="true" android:permission="android.permission.DUMP" />
+        <provider android:name=".ShotStart" android:authorities="${applicationId}.shots" android:exported="false" />
+    </application>
+</manifest>

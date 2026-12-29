@@ -21,7 +21,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
-/** Email in, link out. The link is opened with the app, shared to it, or pasted here. */
+/** Email in, code out. The code is typed here; the link in the same email can be opened with the app, shared to it, or pasted here. */
 @Composable
 fun SignIn(account: Account, first: Boolean = false, back: (() -> Unit)? = null, lookAround: () -> Unit = {}, earn: () -> Unit = {}, done: () -> Unit) {
     val context = LocalContext.current
@@ -56,7 +56,7 @@ fun SignIn(account: Account, first: Boolean = false, back: (() -> Unit)? = null,
         busy = true
         keyboard?.hide()
         scope.launch {
-            account.signIn(code).onSuccess { done() }.onFailure { error = it }
+            account.signIn(code, email.trim()).onSuccess { done() }.onFailure { error = it }
             busy = false
         }
     }
@@ -91,7 +91,12 @@ fun SignIn(account: Account, first: Boolean = false, back: (() -> Unit)? = null,
             Heading(stringResource(R.string.link_title))
             Words(stringResource(R.string.link_text), color = look.soft)
             Spacer(Modifier.height(12.dp))
-            Entry(link, stringResource(R.string.link_label), keyboard = KeyboardType.Uri, done = { use(link) }) { link = it; badLink = false }
+            Entry(link, stringResource(R.string.link_label), keyboard = KeyboardType.Number, done = { use(link) }) {
+                link = it
+                badLink = false
+                error = null
+                if (Platform.codeIn(it) != null) use(it)  // nothing more to type
+            }
             if (badLink) Words(stringResource(R.string.bad_link), color = look.bad, top = 8.dp)
             Problem(error)
             Spacer(Modifier.height(16.dp))

@@ -133,6 +133,7 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)"
           bash android/build-native.sh
+          bash android/get-font.sh
       - name: Build and check the app
         working-directory: android
         run: |

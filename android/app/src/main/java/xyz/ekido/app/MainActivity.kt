@@ -70,8 +70,8 @@ class MainActivity : ComponentActivity() {
 
     /** The code of a sign-in link that was opened with the app or shared to it. */
     private fun linkIn(intent: Intent): String? = when (intent.action) {
-        Intent.ACTION_VIEW -> Platform.codeIn(intent.dataString)
-        Intent.ACTION_SEND -> Platform.codeIn(intent.getStringExtra(Intent.EXTRA_TEXT))
+        Intent.ACTION_VIEW -> Platform.tokenIn(intent.dataString)
+        Intent.ACTION_SEND -> Platform.tokenIn(intent.getStringExtra(Intent.EXTRA_TEXT))
         else -> null
     }
 }

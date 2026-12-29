@@ -53,10 +53,10 @@ class Account private constructor(context: Context) {
         if (error is Trouble && error.status == 401 && store.session == null) clear() else trouble = error
     }
 
-    /** Signs in with a link's code. A link meant for someone else than the person who asked for it here is refused. */
-    suspend fun signIn(code: String): Result<Person> {
+    /** Signs in with the six digits sent to `email`, or with a link. A link meant for someone else than the person who asked for it here is refused. */
+    suspend fun signIn(code: String, email: String? = store.asked): Result<Person> {
         val asked = store.asked
-        val result = attempt { platform.finishSignIn(code) }
+        val result = attempt { platform.finishSignIn(code, email) }
         val who = result.getOrNull() ?: return result
         if (asked != null && !who.email.equals(asked, ignoreCase = true)) {
             attempt { platform.signOut() }

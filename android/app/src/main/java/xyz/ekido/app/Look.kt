@@ -59,8 +59,11 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -77,8 +80,10 @@ private val Dark = Look(Color(0xFF141B21), Color(0xFF1F2932), Color(0xFFF3EFE8),
 private val LocalLook = staticCompositionLocalOf { Light }
 val look: Look @Composable get() = LocalLook.current
 
-/** One place to change the typeface. */
-private val Face = FontFamily.Default
+/** Satoshi, as on the site. It has no Hindi letters and no rupee sign, and Android takes those from its own typeface. */
+@OptIn(ExperimentalTextApi::class)
+private fun satoshi(weight: FontWeight) = Font(R.font.satoshi, weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
+private val Face = FontFamily(satoshi(FontWeight.Normal), satoshi(FontWeight.Medium), satoshi(FontWeight.Bold))
 private const val TABULAR = "tnum"
 
 object Type {

@@ -42,7 +42,11 @@ class Platform(private val store: Store) {
     fun sendLink(email: String) { call("POST", "/auth/email/start", JSONObject().put("email", email)) }
 
     /** Signs in with the one-time code from the email's link. */
-    fun finishSignIn(token: String): Person = person(call("POST", "/auth/email/verify", JSONObject().put("token", token)))
+    /** `code` is what [codeIn] found: a link's token, or the six digits, which count only together with the address they were sent to. */
+    fun finishSignIn(code: String, email: String?): Person {
+        val body = if (code.length == DIGITS) JSONObject().put("email", email ?: "").put("code", code) else JSONObject().put("token", code)
+        return person(call("POST", "/auth/email/verify", body))
+    }
 
     fun signOut() { call("POST", "/auth/logout") }
     fun me(): Person = person(call("GET", "/me"))
@@ -189,7 +193,12 @@ class Platform(private val store: Store) {
         const val COOKIE = "ekido_session"
 
         /** The one-time code in a sign-in link, or null when the text holds no link of ours. The text may have more around it. */
-        fun codeIn(text: String?): String? =
+        const val DIGITS = 6
+
+        /** The six digits someone typed (spaces allowed), or the token of a sign-in link anywhere in the text. */
+        fun codeIn(text: String?): String? = text?.filterNot { it.isWhitespace() }?.takeIf { t -> t.length == DIGITS && t.all { it in '0'..'9' } } ?: tokenIn(text)
+
+        fun tokenIn(text: String?): String? =
             Regex(Regex.escape(BuildConfig.SITE) + "/login/verify\\?token=([A-Za-z0-9_-]{16,200})").find(text ?: "")?.groupValues?.get(1)
 
         private val PROMPTS = mapOf(
