@@ -203,7 +203,23 @@ class WorkService : Service() {
             }
         }
         Live.set(api.me())
+        rest(milliseconds)
         return true
+    }
+
+    /** A warm phone works at a slower, steady pace, so it doesn't run hot, stop and start again. */
+    private fun rest(worked: Long) {
+        val times = when {
+            condition.temperature < COOL_AGAIN -> 0
+            condition.temperature < COOL_AGAIN + 10 -> 1
+            else -> 3
+        }
+        val end = System.nanoTime() + worked * times * 1_000_000
+        while (blocker() == null) {
+            val left = (end - System.nanoTime()) / 1_000_000
+            if (left <= 0) return
+            pause(left)
+        }
     }
 
     private fun giveBack(piece: Piece, why: String? = null) {
@@ -238,7 +254,7 @@ class WorkService : Service() {
         private const val TAG = "Ekido"
         private const val CHANNEL = "work"
         private const val TOO_WARM = 400  // tenths of a degree, the server's limit too
-        private const val COOL_AGAIN = 370
+        private const val COOL_AGAIN = 380  // many phones report whole degrees, and one that charges with its screen on may never get under 37
         private const val FIRST_WAIT = 30_000L
         private const val LONGEST_WAIT = 10 * 60_000L
 
@@ -262,9 +278,9 @@ class WorkService : Service() {
     }
 }
 
-/** After a restart of the phone, it goes on by itself. */
+/** After a restart of the phone or an update of the app, it goes on by itself. */
 class Restart : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED && Store(context).deviceId != null) WorkService.start(context)
+        if (intent.action in listOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED) && Store(context).deviceId != null) WorkService.start(context)
     }
 }
