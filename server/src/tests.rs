@@ -326,6 +326,44 @@ async fn a_lost_answer_costs_nothing_and_pays_once() {
 }
 
 #[actix_web::test]
+async fn a_fast_phone_holds_up_to_16_pieces_and_each_is_paid_once() {
+    let (app, store) = service!();
+    start(&app, &store, 20 * 16, 1).await;
+    let phone = Phone::join(&app).await;
+    let ask = |held: Vec<Value>| json!({"condition": condition(), "models": [], "held": held});
+    let (mut pieces, mut held, mut last) = (vec![], vec![], 0);
+    for _ in 0..16 {
+        let (status, piece) = phone
+            .call(&app, "POST", "/v1/work/lease", ask(held.clone()))
+            .await;
+        assert_eq!(status, 200, "{piece}");
+        assert!(!held.contains(&piece["piece_id"]));
+        // Each one more leaves time for the ones before it.
+        let seconds = piece["deadline_seconds"].as_u64().unwrap();
+        assert!(seconds > last);
+        last = seconds;
+        held.push(piece["piece_id"].clone());
+        pieces.push(piece);
+    }
+    let path = "/v1/work/lease";
+    assert_eq!(
+        phone.call(&app, "POST", path, ask(held.clone())).await.0,
+        204
+    );
+    // One it doesn't name was lost on the way.
+    let (_, again) = phone
+        .call(&app, "POST", path, ask(held[1..].to_vec()))
+        .await;
+    assert_eq!(again["piece_id"], held[0]);
+    let nonsense = ask(vec!["x".into()]);
+    assert_eq!(phone.call(&app, "POST", path, nonsense).await.0, 422);
+    for piece in pieces.iter().chain(&pieces[..2]) {
+        assert_eq!(phone.answer(&app, piece, None).await.0, 200);
+    }
+    assert_eq!(phone.paid(&app).await, (256, 64000));
+}
+
+#[actix_web::test]
 async fn a_made_up_answer_is_found_and_not_paid() {
     let (app, store) = service!();
     let run = start(&app, &store, 5, 2).await;
