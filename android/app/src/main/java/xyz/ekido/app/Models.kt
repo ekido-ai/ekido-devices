@@ -13,6 +13,9 @@ class Models(context: Context) {
 
     fun have(): List<String> = folder.listFiles().orEmpty().filter { it.name.endsWith(".gguf") }.map { it.name.removeSuffix(".gguf") }
 
+    /** The model that is on the phone, if there is one. */
+    fun any(): File? = folder.listFiles().orEmpty().firstOrNull { it.name.endsWith(".gguf") }
+
     /** The checked file, downloaded first if needed. A stopped download goes on where it was. [keepGoing] is asked while it runs. */
     fun get(model: Model, progress: (Int) -> Unit, keepGoing: () -> Boolean): File? {
         require(model.sha256.matches(Regex("[0-9a-f]{64}"))) { "bad model name" }

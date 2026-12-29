@@ -2,7 +2,16 @@ package xyz.ekido.app
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.BoxScope
@@ -169,6 +178,14 @@ fun Page(title: String? = null, back: (() -> Unit)? = null, bottom: (@Composable
     }
 }
 
+/** Light falls from above: a surface is a little brighter at its top, and its upper edge catches it. */
+@Composable
+fun Modifier.lit(shape: Shape, fill: Color = look.raised): Modifier {
+    val glow = if (look.paper.luminance() < 0.5f) Color.White else Color.Transparent
+    return clip(shape).background(fill).background(Brush.verticalGradient(listOf(glow.copy(alpha = glow.alpha * 0.055f), Color.Transparent)))
+        .border(1.dp, Brush.verticalGradient(listOf(glow.copy(alpha = glow.alpha * 0.16f), glow.copy(alpha = glow.alpha * 0.02f))), shape)
+}
+
 /** Gives way a little under the finger. */
 @Composable
 fun Press(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, shape: Shape = RoundedCornerShape(20.dp), fill: Color = look.raised, content: @Composable BoxScope.() -> Unit) {
@@ -176,7 +193,7 @@ fun Press(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean =
     val down by touch.collectIsPressedAsState()
     val scale by animateFloatAsState(if (down) 0.97f else 1f, spring(dampingRatio = 0.6f, stiffness = 700f), label = "press")
     Box(
-        modifier.graphicsLayer { scaleX = scale; scaleY = scale }.clip(shape).background(fill).clickable(touch, ripple(color = look.ink), enabled, role = Role.Button, onClick = onClick),
+        modifier.graphicsLayer { scaleX = scale; scaleY = scale }.lit(shape, fill).clickable(touch, ripple(color = look.ink), enabled, role = Role.Button, onClick = onClick),
         Alignment.Center, content = content,
     )
 }
@@ -210,7 +227,7 @@ fun Item(title: String, under: String? = null, end: String? = null, endColor: Co
         }
     }
     val place = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
-    if (onClick != null) Press(onClick, place, content = inside) else Box(place.clip(RoundedCornerShape(20.dp)).background(look.raised), content = inside)
+    if (onClick != null) Press(onClick, place, content = inside) else Box(place.lit(RoundedCornerShape(20.dp)), content = inside)
 }
 
 /** The main button of a screen is saffron: touching it sets something moving. The others ([strong] = false) are quiet blocks. */
@@ -219,13 +236,34 @@ fun Big(label: String, modifier: Modifier = Modifier, busy: Boolean = false, ena
     val on = enabled && !busy
     val fill = when { !on || !strong -> look.raised; danger -> look.bad; else -> look.saffron }
     val text = when { !on -> look.soft; !strong -> if (danger) look.bad else look.ink; danger -> look.paper; else -> OnSaffron }
-    Press(onClick, modifier.padding(horizontal = 16.dp).fillMaxWidth().heightIn(min = 60.dp), on, RoundedCornerShape(22.dp), fill) {
+    Key(onClick, modifier.padding(horizontal = 16.dp).fillMaxWidth(), on, fill) {
         Row(Modifier.padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             if (busy) { CircularProgressIndicator(Modifier.size(20.dp), look.soft, 2.dp); Spacer(Modifier.width(12.dp)) }
             Text(label, color = text, style = Type.lead)
         }
     }
 }
+
+/** A key with an edge: it stands [KEY] above the page, goes down with the finger, and clicks. */
+@Composable
+private fun Key(onClick: () -> Unit, modifier: Modifier, enabled: Boolean, fill: Color, content: @Composable BoxScope.() -> Unit) {
+    val touch = remember { MutableInteractionSource() }
+    val down by touch.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
+    val sunk by animateDpAsState(if (down) KEY - 1.dp else 0.dp, spring(dampingRatio = 0.55f, stiffness = 1_400f), label = "key")
+    LaunchedEffect(down) { if (down) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+    val shape = RoundedCornerShape(20.dp)
+    Box(modifier.clickable(touch, null, enabled, role = Role.Button, onClick = onClick)) {
+        Box(Modifier.matchParentSize().padding(top = KEY).clip(shape).background(lerp(fill, Color.Black, 0.45f)))
+        Box(
+            Modifier.offset { IntOffset(0, sunk.roundToPx()) }.padding(bottom = KEY).fillMaxWidth().heightIn(min = 58.dp).clip(shape).background(fill)
+                .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.20f), Color.Transparent, Color.Black.copy(alpha = 0.06f))))
+                .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.45f), Color.Transparent)), shape),
+            Alignment.Center, content = content,
+        )
+    }
+}
+private val KEY = 6.dp
 
 /** A smaller, quieter choice under a big button. */
 @Composable

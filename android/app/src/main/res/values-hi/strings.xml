@@ -192,6 +192,10 @@
     <string name="need_cool">ठंडा</string>
     <string name="need_met">तैयार</string>
     <string name="need_missing">नहीं है</string>
+    <string name="ask_phone">इसी फ़ोन पर जवाब दें</string>
+    <string name="asked_here">इसी फ़ोन पर %1$s सेकंड में, कहीं कुछ नहीं भेजा गया। यह मॉडल अभी इस काम के लिए ट्रेन नहीं है: वही आपके उदाहरण करते हैं।</string>
+    <string name="ask_busy">यह फ़ोन अभी कमा रहा है। एक मिनट बाद फिर कोशिश करें।</string>
+    <string name="ask_failed">यह नहीं हुआ। फिर कोशिश करें।</string>
     <plurals name="rows">
         <item quantity="one">%1$d लाइन पूरी हुई</item>
         <item quantity="other">%1$d लाइनें पूरी हुईं</item>

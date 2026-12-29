@@ -80,7 +80,7 @@ fun Models(account: Account, trail: Trail) {
                 running.forEach { Running(it) { trail.go("job/${it.id}") } }
                 if (models.isEmpty() && running.isEmpty()) {
                     Words(stringResource(R.string.no_models), style = Type.title, top = 12.dp)
-                    Relay(Modifier.padding(vertical = 32.dp).fillMaxWidth().height(150.dp), part = 0f, thickness = 0.24f)
+                    Band(Modifier.padding(vertical = 32.dp).fillMaxWidth().height(188.dp), part = 0f, thickness = 0.24f)
                     Big(stringResource(R.string.train_model)) { trail.open(Tab.TRAIN) }
                 }
                 models.forEach { Model(it) { trail.go("job/${it.id}") } }
@@ -102,7 +102,7 @@ private fun Running(job: Job, open: () -> Unit) =
             Text(taskName(job.task, job.title), Modifier.padding(horizontal = 24.dp), OnSaffron, style = Type.lead)
             job.part?.let { Text("${Math.round(it * 100)}%", Modifier.padding(horizontal = 24.dp), OnSaffron, style = Type.number) }
             Text(stage(job), Modifier.padding(horizontal = 24.dp), OnSaffron, style = Type.body)
-            Relay(Modifier.padding(top = 16.dp).fillMaxWidth().height(90.dp), part = job.part ?: 0.12f, moving = true, band = OnSaffron, track = OnSaffron.copy(alpha = 0.16f))
+            Band(Modifier.padding(top = 16.dp).fillMaxWidth().height(112.dp), part = job.part ?: 0.12f, moving = true, band = OnSaffron, track = OnSaffron.copy(alpha = 0.16f))
         }
     }
 
@@ -135,7 +135,7 @@ fun JobPage(account: Account, trail: Trail, id: String) {
         val big = now.score ?: now.part?.toDouble()?.takeIf { now.running }
         if (big != null) Words(percent(big), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Type.number.copy(fontSize = 104.sp, lineHeight = 108.sp, letterSpacing = (-4).sp), top = 16.dp)
         Words(stage(now), style = Type.lead.copy(fontSize = 20.sp), top = if (big == null) 16.dp else 0.dp)
-        Relay(Modifier.padding(vertical = 20.dp).fillMaxWidth().height(130.dp), part = if (now.stage == "refunded" || now.stage == "cancelled") 0f else now.part ?: 0.12f, moving = now.running, thickness = 0.24f)
+        Band(Modifier.padding(vertical = 20.dp).fillMaxWidth().height(162.dp), part = if (now.stage == "refunded" || now.stage == "cancelled") 0f else now.part ?: 0.12f, moving = now.running, thickness = 0.24f)
         Words(stringResource(when {
             now.stage == "starting" && now.waiting -> R.string.lead_waiting
             now.stage == "starting" -> R.string.lead_starting

@@ -107,7 +107,7 @@ fun Earn(store: Store, phone: Phone, live: Boolean, joined: () -> Unit) {
         Words(stringResource(R.string.today) + " · " + pluralStringResource(R.plurals.rows, rows.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), rows), color = soft, top = 4.dp)
         Spacer(Modifier.height(20.dp))
         Box(Modifier.fillMaxWidth(), Alignment.Center) {
-            Relay(Modifier.fillMaxWidth().height(200.dp), moving = live, band = if (live) OnSaffron else look.raised, track = look.raised, baton = look.saffron, thickness = 0.24f)
+            Band(Modifier.fillMaxWidth().height(250.dp), moving = live, band = if (live) OnSaffron else look.raised, track = look.raised, thickness = 0.24f)
             if (!out) Press(
                 {
                     paused = !paused
@@ -145,7 +145,7 @@ fun Earn(store: Store, phone: Phone, live: Boolean, joined: () -> Unit) {
 @Composable
 private fun Need(name: String, met: Boolean, live: Boolean, block: Color, modifier: Modifier) {
     val said = stringResource(if (met) R.string.need_met else R.string.need_missing)
-    Column(modifier.clip(RoundedCornerShape(20.dp)).background(block).semantics(mergeDescendants = true) { stateDescription = said }.padding(16.dp)) {
+    Column(modifier.lit(RoundedCornerShape(20.dp), block).semantics(mergeDescendants = true) { stateDescription = said }.padding(16.dp)) {
         val ink = if (live) OnSaffron else look.ink
         val soft = look.soft
         Canvas(Modifier.size(22.dp)) {
@@ -161,7 +161,7 @@ private fun Need(name: String, met: Boolean, live: Boolean, block: Color, modifi
 
 @Composable
 private fun Sum(name: String, amount: String, ink: Color, soft: Color, block: Color, modifier: Modifier) =
-    Column(modifier.clip(RoundedCornerShape(20.dp)).background(block).semantics(mergeDescendants = true) { }.padding(16.dp)) {
+    Column(modifier.lit(RoundedCornerShape(20.dp), block).semantics(mergeDescendants = true) { }.padding(16.dp)) {
         Text(name, color = soft, style = Type.small)
         Text(amount, Modifier.padding(top = 2.dp), ink, style = Type.figure.copy(fontSize = 22.sp, lineHeight = 28.sp))
     }
@@ -191,7 +191,7 @@ private fun Join(store: Store, joined: () -> Unit) {
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Words(stringResource(R.string.join_title), style = Type.hero, top = 12.dp)
-        Relay(Modifier.padding(vertical = 28.dp).fillMaxWidth().height(150.dp), moving = true, thickness = 0.24f)
+        Band(Modifier.padding(vertical = 28.dp).fillMaxWidth().height(188.dp), moving = true, thickness = 0.24f)
         Entry(code, stringResource(R.string.join_hint), keyboard = KeyboardType.Ascii, done = ::go) { code = it.take(80); problem = null }
         problem?.let { Words(stringResource(it), color = look.bad, top = 8.dp) }
         Spacer(Modifier.height(12.dp))

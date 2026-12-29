@@ -175,7 +175,7 @@ fun Arriving(account: Account, code: String, done: () -> Unit) {
     LaunchedEffect(code) { if (account.store.asked != null) go() }
     Page {
         Spacer(Modifier.height(28.dp))
-        Relay(Modifier.fillMaxWidth().height(130.dp), moving = busy)
+        Band(Modifier.fillMaxWidth().height(162.dp), moving = busy)
         Words(stringResource(if (error != null) R.string.link_failed else R.string.arriving_title), style = Type.title, top = 28.dp)
         Words(stringResource(if (error != null) R.string.link_failed_text else R.string.arriving_text), color = look.soft, top = 10.dp)
         Problem(error)

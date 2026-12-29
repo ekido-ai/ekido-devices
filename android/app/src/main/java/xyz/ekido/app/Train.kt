@@ -22,7 +22,16 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import kotlinx.coroutines.launch
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -134,7 +143,7 @@ private fun TaskCard(task: Task, tall: Dp, shown: Boolean, open: () -> Unit) {
                     Text(input, color = look.ink, style = Type.body.copy(fontSize = 17.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
                 // Out of the message, and down to the answer.
-                Relay(Modifier.padding(vertical = 14.dp).width(150.dp).height(64.dp).clipToBounds(), part = if (seen) 1f else 0f, thickness = 0.26f, falls = true)
+                Band(Modifier.padding(vertical = 6.dp).fillMaxWidth().height(112.dp), part = if (seen) 1f else 0f)
                 Text(
                     answer.take(letters), Modifier.fillMaxWidth(), look.ink.copy(alpha = 0.4f + 0.6f * drawn), maxLines = 4, overflow = TextOverflow.Ellipsis,
                     style = if (answer.length <= 12) Type.hero.copy(fontSize = 52.sp, lineHeight = 54.sp) else Type.body.copy(fontSize = 19.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold),
@@ -164,7 +173,8 @@ fun TaskPage(account: Account, trail: Trail, id: String) {
     }
     Page(taskName(id, task?.title), trail::back, action) {
         if (task == null) { if (tasks == null) Waiting() else Problem(tasks.exceptionOrNull() ?: IOException(), again); return@Page }
-        Heading(stringResource(R.string.you_bring), top = 24.dp)
+        Try(task)
+        Heading(stringResource(R.string.you_bring), top = 32.dp)
         Words(stringResource(R.string.sheet_text), color = look.soft)
         Spacer(Modifier.height(14.dp))
         Sheet(task, SAMPLES[id].orEmpty())
@@ -188,12 +198,53 @@ fun TaskPage(account: Account, trail: Trail, id: String) {
     }
 }
 
+/** The task, live: the owner types, and the model on this phone answers. Only where the phone already has a model. */
+@Composable
+private fun Try(task: Task) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val touch = LocalHapticFeedback.current
+    val able = remember { Ask.ready(context) }
+    if (!able) return
+    var text by rememberSaveable { mutableStateOf(Platform.example(task.id)) }
+    var said by remember { mutableStateOf<Said?>(null) }
+    var problem by remember { mutableStateOf<Int?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    fun go() {
+        if (busy || text.isBlank()) return
+        busy = true
+        said = null
+        problem = null
+        keyboard?.hide()
+        scope.launch {
+            attempt { Ask.ask(context, Platform.prompt(task.id, text), if (task.labels.isEmpty()) 80 else 8) }
+                .onSuccess { if (it == null) problem = R.string.ask_busy else { said = it; touch.performHapticFeedback(HapticFeedbackType.LongPress) } }.onFailure { problem = R.string.ask_failed }
+            busy = false
+        }
+    }
+    Spacer(Modifier.height(20.dp))
+    Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().lit(RoundedCornerShape(32.dp)).padding(vertical = 22.dp)) {
+        BasicTextField(text, { text = it.take(600) }, Modifier.padding(horizontal = 22.dp).fillMaxWidth(), textStyle = Type.lead.copy(fontSize = 22.sp, lineHeight = 29.sp, color = look.ink), cursorBrush = SolidColor(look.saffron), maxLines = 5)
+        Band(Modifier.padding(vertical = 8.dp).fillMaxWidth().height(110.dp), part = if (busy || said != null) 1f else 0f, moving = busy)
+        said?.let {
+            SelectionContainer(Modifier.padding(horizontal = 22.dp)) {
+                Text(it.text.ifEmpty { stringResource(R.string.empty_answer) }, color = look.ink, style = if (it.text.length <= 14) Type.hero.copy(fontSize = 48.sp, lineHeight = 52.sp) else Type.body.copy(fontSize = 19.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold))
+            }
+            Text(stringResource(R.string.asked_here, String.format(java.util.Locale.ENGLISH, "%.1f", it.milliseconds / 1000.0)), Modifier.padding(horizontal = 22.dp).padding(top = 10.dp), look.soft, style = Type.small)
+        }
+        problem?.let { Text(stringResource(it), Modifier.padding(horizontal = 22.dp), look.bad, style = Type.body) }
+        Spacer(Modifier.height(18.dp))
+        Big(stringResource(R.string.ask_phone), busy = busy, enabled = text.isNotBlank(), onClick = ::go)
+    }
+}
+
 /** The first rows of the file someone would bring, with the two column names the server expects. */
 @Composable
 private fun Sheet(task: Task, rows: List<Pair<String, String>>) {
-    Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(look.raised).semantics(mergeDescendants = true) { }) {
+    Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().lit(RoundedCornerShape(20.dp)).semantics(mergeDescendants = true) { }) {
         @Composable
-        fun line(left: String, right: String, head: Boolean) = Row(Modifier.fillMaxWidth().background(if (head) look.rest else look.raised).heightIn(min = 44.dp).padding(horizontal = 20.dp, vertical = 12.dp), Arrangement.spacedBy(16.dp)) {
+        fun line(left: String, right: String, head: Boolean) = Row(Modifier.fillMaxWidth().background(if (head) look.rest else Color.Transparent).heightIn(min = 44.dp).padding(horizontal = 20.dp, vertical = 12.dp), Arrangement.spacedBy(16.dp)) {
             val style = if (head) Type.small.copy(fontWeight = FontWeight.Bold) else Type.small
             Text(left, Modifier.weight(0.58f), if (head) look.ink else look.soft, style = style, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Text(right, Modifier.weight(0.42f), look.ink, style = style, maxLines = 3, overflow = TextOverflow.Ellipsis)

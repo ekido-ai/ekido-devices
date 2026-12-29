@@ -52,6 +52,7 @@ class WorkService : Service() {
     @Volatile private var running = true
     @Volatile private var condition = Condition(false, false, 0, 0)
     private var warm = false
+    private var holds = false  // the engine is with the work, not with [Ask]
     private var shown = 0L
 
     private val battery = object : BroadcastReceiver() {
@@ -106,7 +107,7 @@ class WorkService : Service() {
     private fun changed(new: Condition) = synchronized(lock) {
         condition = new
         warm = new.temperature >= if (warm) COOL_AGAIN else TOO_WARM
-        Engine.stop(blocker() != null)
+        if (holds) Engine.stop(blocker() != null)  // the owner's own question isn't work, so it isn't stopped
         lock.notifyAll()
     }
 
@@ -135,7 +136,11 @@ class WorkService : Service() {
         var loaded: Loaded? = null
         var ahead: Piece? = null  // asked for together with others, but it is another kind of work: it comes next
         var idle = FIRST_WAIT
-        fun unload() { loaded?.let { Engine.free(it.model) }; loaded = null }
+        fun unload() {
+            loaded?.let { Engine.free(it.model) }
+            loaded = null
+            if (holds) { synchronized(lock) { holds = false }; Ask.engine.release() }
+        }
         try {
             while (running) {
                 val blocker = blocker()
@@ -171,6 +176,8 @@ class WorkService : Service() {
                         if (loaded?.file != file) {
                             unload()
                             show(Now(Step.WORKING, piece.label))
+                            Ask.engine.acquire()
+                            synchronized(lock) { holds = true; Engine.stop(blocker() != null) }
                             loaded = open(file)
                         }
                         // The NPU is at its best with many rows at once, so the phone asks for more of the same work.

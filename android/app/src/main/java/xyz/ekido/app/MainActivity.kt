@@ -48,6 +48,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -125,7 +128,8 @@ fun App(account: Account, link: String?, linkUsed: () -> Unit) {
         WindowCompat.getInsetsController((view.context as Activity).window, view).run { isAppearanceLightStatusBars = live || !dark; isAppearanceLightNavigationBars = live || !dark }
     }
 
-    Box(Modifier.fillMaxSize().background(paper)) {
+    val lamp = if (live) Color(0xFFFF8A4D) else if (dark) Color(0xFF26323D) else paper
+    Box(Modifier.fillMaxSize().background(paper).drawBehind { drawRect(Brush.radialGradient(listOf(lamp, lamp.copy(alpha = 0f)), Offset(size.width * 0.7f, 0f), size.width * 1.25f)) }) {
         if (link != null) { Safe { Arriving(account, link) { linkUsed(); trail.open(Tab.MODELS) } }; return@Box }
         BackHandler(!root || trail.tab != Tab.TRAIN) { trail.back() }
         val whole = trail.here.startsWith("site/")

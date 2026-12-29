@@ -193,6 +193,10 @@
     <string name="need_cool">Cool</string>
     <string name="need_met">Ready</string>
     <string name="need_missing">Missing</string>
+    <string name="ask_phone">Answer it on this phone</string>
+    <string name="asked_here">%1$s s on this phone, nothing sent anywhere. This model isn\'t trained for the task yet: that is what your examples do.</string>
+    <string name="ask_busy">This phone is busy earning. Try again in a minute.</string>
+    <string name="ask_failed">That didn\'t work. Try again.</string>
     <plurals name="rows">
         <item quantity="one">%1$d row done</item>
         <item quantity="other">%1$d rows done</item>
