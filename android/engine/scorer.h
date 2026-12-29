@@ -86,6 +86,17 @@ class Scorer {
 
     int size() const { return static_cast<int>(size_); }
 
+    // The list: the most common entries, whole words and control words. The fast layout works on groups of rows, so its length is
+    // a multiple of 16; a repeated entry changes nothing.
+    static std::vector<llama_token> likely(const llama_vocab* vocab) {
+        std::vector<llama_token> list;
+        for (llama_token t = 0; t < llama_vocab_n_tokens(vocab); t++) {
+            if (t < common || llama_vocab_is_control(vocab, t) || llama_vocab_is_eog(vocab, t) || whole_word(llama_vocab_get_text(vocab, t))) list.push_back(t);
+        }
+        while (list.size() % 16 != 0) list.push_back(list.back());
+        return list;
+    }
+
    private:
     Scorer() = default;
 
@@ -133,14 +144,7 @@ class Scorer {
         ggml_backend_cpu_set_n_threads(backend_, n_threads);
         ggml_backend_cpu_set_threadpool(backend_, threads);
 
-        for (llama_token t = 0; t < words; t++) {
-            if (t < common || llama_vocab_is_control(vocab, t) || llama_vocab_is_eog(vocab, t) || whole_word(llama_vocab_get_text(vocab, t))) {
-                common_words_.push_back(t);
-            }
-        }
-        // The fast layout works on groups of rows, so the number of rows is a multiple of 16. A repeated row changes nothing.
-        while (common_words_.size() % 16 != 0) common_words_.push_back(common_words_.back());
-
+        common_words_ = likely(vocab);
         common_ = ggml_init({ggml_tensor_overhead() * 8, nullptr, true});
         common_rows_ = ggml_new_tensor_2d(common_, type_, size_, static_cast<int64_t>(common_words_.size()));
         common_buffer_ = place(common_, common_rows_);

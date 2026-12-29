@@ -44,11 +44,6 @@ class Npu {
     }
 
     ~Npu() {
-        if (feeder_.joinable()) {
-            { std::lock_guard<std::mutex> l(jobs_lock_); closing_ = true; }
-            jobs_changed_.notify_all();
-            feeder_.join();
-        }
         for (auto& block : blocks_) {
             if (block.plan) f_.compilation_free(block.plan);
             if (block.model) f_.model_free(block.model);
@@ -56,50 +51,42 @@ class Npu {
         if (library_) dlclose(library_);
     }
 
-    // Groups of rows take turns: one has the CPU while another has the NPU. Whoever computes on the CPU holds `cpu`, so the
-    // helper threads of two groups never fight over the same cores.
-    static constexpr int kLanes = 2;
-    std::mutex cpu;
+    int layers() const { return int(blocks_.size()); }
+    float in_scale(int layer) const { return blocks_[layer].in; }
+    float out_scale(int layer) const { return blocks_[layer].out; }
 
-    // One block for `rows` words. Called for every layer, by the thread that holds `cpu`, so nothing here allocates.
-    bool run(int lane, int layer, const float* in, float* out, int rows) {
-        std::vector<int16_t>&in_ = lanes_[lane].in, &out_ = lanes_[lane].out;
-        Block& block = blocks_[layer];
-        for (int from = 0; from < rows; from += kRows) {
-            const int now = std::min(kRows, rows - from);
-            to_steps(in + size_t(from) * size_, in_.data(), size_t(now) * size_, 1 / block.in);
-            if (now < kRows) std::fill(in_.begin() + size_t(now) * size_, in_.end(), int16_t{0});
-            const auto asked = std::chrono::steady_clock::now();
-            cpu.unlock();
-            const bool ok = feed(lane, block);
-            const auto end = std::chrono::steady_clock::now();
-            cpu.lock();
-            waited_npu += std::chrono::duration<double>(end - asked).count();
-            waited_cpu += std::chrono::duration<double>(std::chrono::steady_clock::now() - end).count();
-            if (!ok) return false;
-            from_steps(out_.data(), out + size_t(from) * size_, size_t(now) * size_, block.out);
-        }
-        return true;
+    // One layer's block for kRows words, in the 16-bit steps of in_scale and out_scale. One call at a time.
+    bool compute(int layer, const int16_t* in, int16_t* out) {
+        // A new call each time: a kept one went on answering for the numbers it was first given.
+        void* run = nullptr;
+        const size_t bytes = size_ * kRows * 2;
+        bool ok = f_.execution_create(blocks_[layer].plan, &run) == 0;
+        if (ok && f_.execution_boost) f_.execution_boost(run, 100);
+        ok = ok && f_.execution_input(run, 0, nullptr, in, bytes) == 0 && f_.execution_output(run, 0, nullptr, out, bytes) == 0 && f_.execution_compute(run) == 0;
+        if (run) f_.execution_free(run);
+        return ok;
     }
 
-    // For the engine's graph: thread 0 waits for the NPU, and the others sleep meanwhile instead of keeping their cores hot.
-    static void step(ggml_tensor* out, const ggml_tensor* in, int thread, int, void* what) {
-        const int lane = int(reinterpret_cast<intptr_t>(what) >> 16), layer = int(reinterpret_cast<intptr_t>(what) & 0xffff);
-        std::atomic<uint32_t>& finished = current->lanes_[lane].finished;
-        thread_local uint32_t calls = 0;
-        calls++;
-        if (thread == 0) {
-            if (!current->run(lane, layer, static_cast<const float*>(in->data), static_cast<float*>(out->data), int(ggml_nrows(in)))) current->failed = true;
-            finished.fetch_add(1, std::memory_order_release);
-            finished.notify_all();
-            return;
+    static void to_steps(const float* in, int16_t* out, size_t n, float scale) {
+        size_t i = 0;
+        const float32x4_t s = vdupq_n_f32(scale);
+        for (; i + 8 <= n; i += 8) {
+            const int16x4_t a = vqmovn_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(in + i), s))), b = vqmovn_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(in + i + 4), s)));
+            vst1q_s16(out + i, vmaxq_s16(vcombine_s16(a, b), vdupq_n_s16(-32767)));
         }
-        for (uint32_t seen = finished.load(std::memory_order_acquire); int32_t(seen - calls) < 0; seen = finished.load(std::memory_order_acquire)) finished.wait(seen);
+        for (; i < n; i++) out[i] = int16_t(std::clamp(std::lround(in[i] * scale), -32767L, 32767L));
     }
 
-    static inline Npu* current = nullptr;
-    std::atomic<bool> failed{false};
-    double seconds = 0, waited_npu = 0, waited_cpu = 0;  // of all groups together
+    static void add_steps(const int16_t* in, float* to, size_t n, float scale) {
+        size_t i = 0;
+        for (; i + 8 <= n; i += 8) {
+            const int16x8_t v = vld1q_s16(in + i);
+            vst1q_f32(to + i, vfmaq_n_f32(vld1q_f32(to + i), vcvtq_f32_s32(vmovl_s16(vget_low_s16(v))), scale));
+            vst1q_f32(to + i + 4, vfmaq_n_f32(vld1q_f32(to + i + 4), vcvtq_f32_s32(vmovl_s16(vget_high_s16(v))), scale));
+        }
+        for (; i < n; i++) to[i] += in[i] * scale;
+    }
+
     bool restored = false;
 
    private:
@@ -152,68 +139,6 @@ class Npu {
         get(f_.execution_input, "NeuronExecution_setInput"); get(f_.execution_output, "NeuronExecution_setOutput"); get(f_.execution_compute, "NeuronExecution_compute");
         get(f_.execution_boost, "NeuronExecution_setBoostHint", false);
         return all;
-    }
-
-    // Hands one block to the feeder and sleeps until it is done.
-    bool feed(int lane, const Block& block) {
-        std::unique_lock<std::mutex> l(jobs_lock_);
-        lanes_[lane].block = &block;
-        jobs_changed_.notify_all();
-        jobs_changed_.wait(l, [&] { return lanes_[lane].block == nullptr; });
-        return lanes_[lane].ok;
-    }
-
-    // A thread that only keeps the NPU busy. It may run on any core: the groups' own threads share one core, so when one of them
-    // was computing, the other could not start the NPU and it stood still almost half the time.
-    void feeder() {
-        cpu_set_t any;
-        CPU_ZERO(&any);
-        for (int core = 0; core < 16; core++) CPU_SET(core, &any);
-        sched_setaffinity(0, sizeof(any), &any);
-        setpriority(PRIO_PROCESS, gettid(), -19);  // it works for microseconds, and everything else waits for it
-        std::unique_lock<std::mutex> l(jobs_lock_);
-        for (int turn = 0;;) {
-            jobs_changed_.wait(l, [&] { return closing_ || std::any_of(lanes_, lanes_ + kLanes, [](const Lane& x) { return x.block != nullptr; }); });
-            if (closing_) return;
-            while (lanes_[turn].block == nullptr) turn = (turn + 1) % kLanes;
-            Lane& lane = lanes_[turn];
-            turn = (turn + 1) % kLanes;
-            const Block& block = *lane.block;
-            l.unlock();
-            const auto start = std::chrono::steady_clock::now();
-            // A new call each time: a kept one went on answering for the numbers it was first given.
-            void* run = nullptr;
-            const size_t bytes = lane.in.size() * 2;
-            bool ok = f_.execution_create(block.plan, &run) == 0;
-            if (ok && f_.execution_boost) f_.execution_boost(run, 100);
-            ok = ok && f_.execution_input(run, 0, nullptr, lane.in.data(), bytes) == 0 && f_.execution_output(run, 0, nullptr, lane.out.data(), bytes) == 0 && f_.execution_compute(run) == 0;
-            if (run) f_.execution_free(run);
-            seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-            l.lock();
-            lane.ok = ok;
-            lane.block = nullptr;
-            jobs_changed_.notify_all();
-        }
-    }
-
-    static void to_steps(const float* in, int16_t* out, size_t n, float scale) {
-        size_t i = 0;
-        const float32x4_t s = vdupq_n_f32(scale);
-        for (; i + 8 <= n; i += 8) {
-            const int16x4_t a = vqmovn_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(in + i), s))), b = vqmovn_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(in + i + 4), s)));
-            vst1q_s16(out + i, vmaxq_s16(vcombine_s16(a, b), vdupq_n_s16(-32767)));
-        }
-        for (; i < n; i++) out[i] = int16_t(std::clamp(std::lround(in[i] * scale), -32767L, 32767L));
-    }
-
-    static void from_steps(const int16_t* in, float* out, size_t n, float scale) {
-        size_t i = 0;
-        for (; i + 8 <= n; i += 8) {
-            const int16x8_t v = vld1q_s16(in + i);
-            vst1q_f32(out + i, vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(v))), scale));
-            vst1q_f32(out + i + 4, vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(v))), scale));
-        }
-        for (; i < n; i++) out[i] = in[i] * scale;
     }
 
     // A weight as 8-bit numbers with one scale per output row.
@@ -315,12 +240,7 @@ class Npu {
         if (file) std::fclose(file);
         gguf_free(info);
         ggml_free(names);
-        for (Lane& lane : lanes_) {
-            lane.in.resize(size_ * kRows);
-            lane.out.resize(size_ * kRows);
-        }
         if (!ok || blocks_.empty()) return false;
-        feeder_ = std::thread([this] { feeder(); });
         return true;
     }
 
@@ -353,14 +273,4 @@ class Npu {
     void* library_ = nullptr;
     std::vector<Block> blocks_;
     size_t size_ = 0;
-    struct Lane {
-        std::vector<int16_t> in, out;
-        std::atomic<uint32_t> finished{0};
-        const Block* block = nullptr;  // what the NPU has to do for this group
-        bool ok = false;
-    } lanes_[kLanes];
-    std::mutex jobs_lock_;
-    std::condition_variable jobs_changed_;
-    bool closing_ = false;
-    std::thread feeder_;
 };
