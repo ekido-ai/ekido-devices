@@ -18,7 +18,10 @@ use crate::{
     error::ApiError,
 };
 
-const ROWS_PER_PIECE: usize = 5;
+/// Measured on a phone: it answers 16 rows side by side, faster than smaller or larger groups.
+const ROWS_PER_PIECE: usize = 16;
+/// In one phone's hands: 256 rows, what an NPU answers together.
+pub const MOST_PIECES: usize = 16;
 /// Two of ten pieces are done twice. A phone can't tell which.
 const TWICE_OUT_OF_256: u8 = 51;
 /// ₹2.50 for 1,000 rows, in thousandths of a paisa. Test money.
@@ -460,22 +463,37 @@ impl Store {
 
     // ---------------------------------------------------------------- work
 
-    pub async fn lease(&self, device: Uuid, models: &[String]) -> Result<Option<Piece>> {
+    /// `held` are the pieces the phone says it has.
+    pub async fn lease(
+        &self,
+        device: Uuid,
+        models: &[String],
+        held: &[Uuid],
+    ) -> Result<Option<Piece>> {
         let mut client = self.pool.get().await?;
         let tx = client.transaction().await?;
         lock(&tx).await?;
         sweep(&tx).await?;
-        // A phone holds one piece at a time. Asking again gives the same one, so a lost answer costs nothing.
+        // A piece that the phone doesn't name was lost on the way: it gets the same one again, so a lost answer costs nothing.
         const PIECE: &str = "SELECT p.id, p.prompts, r.label, r.max_tokens, r.model";
-        let held = tx.query_opt(
+        let lost = tx.query_opt(
             &format!("{PIECE}, a.lease, ceil(extract(epoch FROM a.deadline - now()))::int FROM attempts a JOIN pieces p ON p.id = a.piece_id \
-                      JOIN runs r ON r.id = p.run_id WHERE a.device_id = $1 AND a.state = 'leased' LIMIT 1"),
-            &[&device],
+                      JOIN runs r ON r.id = p.run_id WHERE a.device_id = $1 AND a.state = 'leased' AND a.piece_id <> ALL($2) ORDER BY a.deadline LIMIT 1"),
+            &[&device, &held],
         ).await?;
-        let (row, lease, seconds) = if let Some(row) = held {
+        let (row, lease, seconds) = if let Some(row) = lost {
             let (lease, seconds) = (row.get::<_, i32>(5), row.get::<_, i32>(6));
             (row, lease, seconds)
         } else {
+            let in_hand = tx.query_one(
+                "SELECT count(*), coalesce(sum(p.row_count), 0)::bigint FROM attempts a JOIN pieces p ON p.id = a.piece_id WHERE a.device_id = $1 AND a.state = 'leased'",
+                &[&device],
+            ).await?;
+            let (pieces, rows): (i64, i64) = (in_hand.get(0), in_hand.get(1));
+            if pieces as usize >= MOST_PIECES {
+                tx.commit().await?;
+                return Ok(None);
+            }
             let found = tx.query_opt(
                 &format!("{PIECE} FROM pieces p JOIN runs r ON r.id = p.run_id WHERE p.answers IS NULL AND r.status = 'running' \
                       AND (SELECT count(*) FROM attempts a WHERE a.piece_id = p.id AND a.state IN ('leased', 'returned')) < p.copies \
@@ -489,7 +507,11 @@ impl Store {
             };
             let (Json(prompts), Json(model)): (Json<Vec<String>>, Json<Model>) =
                 (row.get(1), row.get(4));
-            let seconds = seconds_for(prompts.len(), row.get(3), models.contains(&model.sha256));
+            let seconds = seconds_for(
+                rows as usize + prompts.len(),
+                row.get(3),
+                models.contains(&model.sha256),
+            );
             let lease: i32 = tx.query_one(
                 "INSERT INTO attempts (piece_id, lease, device_id, deadline) \
                  SELECT $1::uuid, coalesce(max(lease), 0) + 1, $2::uuid, now() + make_interval(secs => $3) FROM attempts WHERE piece_id = $1 RETURNING lease",
