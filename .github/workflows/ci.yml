@@ -172,12 +172,14 @@ jobs:
         with:
           upload: never
           output: scan
-      - name: Fail if it found something
+      - name: Fail if it found something new
         run: |
           files=$(find scan -name '*.sarif'); test -n "$files"
-          jq -r '.runs[].results[] | "\(.ruleId)  \(.locations[0].physicalLocation.artifactLocation.uri):\(.locations[0].physicalLocation.region.startLine)  \(.message.text)"' $files | tee found.txt
-          echo "Kotlin files read: $(jq '[.runs[].artifacts[]?.location.uri | select(endswith(".kt"))] | length' $files)"
-          test ! -s found.txt
+          jq -r '.runs[].results[] | .locations[0].physicalLocation as $at | "\(.ruleId) \($at.artifactLocation.uri) line \($at.region.startLine)"' $files | sort -u > found.txt
+          grep -v '^#' android/scan-known.txt | grep . > known.txt
+          echo "Looked at before:"; grep -wFf known.txt found.txt || true
+          echo "New:"; if grep -vwFf known.txt found.txt; then exit 1; fi
+          echo "none"
 
   engine:
     name: Phone engine (ARM, NPU played by a stand-in)

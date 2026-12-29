@@ -1,0 +1,12 @@
+# What the Kotlin scan in CI reports and we have looked at: rule, file. Anything that isn't here fails the check.
+
+# allowContentAccess and allowFileAccess are off for every window that Checkout.kt makes. The scan doesn't see it.
+java/android/websettings-allow-content-access android/app/src/main/java/xyz/ekido/app/Checkout.kt
+# Razorpay's checkout is JavaScript. The window has no session and no bridge into the app.
+java/android/websettings-javascript-enabled android/app/src/main/java/xyz/ekido/app/Checkout.kt
+# The receiver compares the action, and it isn't exported, so other apps can't call it.
+java/improper-intent-verification android/app/src/main/java/xyz/ekido/app/WorkService.kt
+# No pinning on purpose: a renewed certificate would lock every installed app out. Plain http is refused in res/xml/network.xml.
+java/android/missing-certificate-pinning android/app/src/main/java/xyz/ekido/app/Api.kt
+java/android/missing-certificate-pinning android/app/src/main/java/xyz/ekido/app/BringPage.kt
+java/android/missing-certificate-pinning android/app/src/main/java/xyz/ekido/app/Platform.kt
