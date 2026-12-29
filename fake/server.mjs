@@ -127,7 +127,7 @@ export function createFake({ runSeconds = 60, now = Date.now } = {}) {
     const [id, action] = path.slice(base.length + 1).split("/");
     if (!id) {
       if (method === "POST") return [201, view(upload(body ?? {}))];
-      if (method === "GET") return [200, { runs: [...runs.values()].reverse().slice(0, 50).map(view) }];
+      if (method === "GET") return [200, { runs: [...runs.values()].reverse().slice(0, 50).map((run) => ({ ...view(run), preview: [] })) }];
     }
     if (method === "GET" && id === "models" && !action) return [200, { models: [MODEL] }];
     if (method === "GET" && id === "sample.csv" && !action) {
