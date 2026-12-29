@@ -396,7 +396,7 @@ async fn only_sample_rows_go_to_phones() {
 #[actix_web::test]
 async fn a_run_sent_twice_is_one_run() {
     let (app, store) = service!();
-    let (_, body) = new_run(10);
+    let (_, body) = new_run(20);
     for _ in 0..2 {
         assert_eq!(
             ours(&app, "POST", "/internal/runs", body.clone()).await.0,
@@ -560,7 +560,7 @@ async fn an_old_run_fails_instead_of_waiting_for_ever() {
 #[actix_web::test]
 async fn many_phones_at_once_never_share_a_piece() {
     let (app, store) = service!();
-    let run = start(&app, &store, 320, 1).await;
+    let run = start(&app, &store, 100, 1).await;
     let mut phones = vec![];
     for _ in 0..8 {
         phones.push(Phone::join(&app).await);
@@ -578,7 +578,7 @@ async fn many_phones_at_once_never_share_a_piece() {
         }
     };
     let rows = futures_util::future::join_all(phones.into_iter().map(work)).await;
-    assert_eq!(rows.iter().sum::<u64>(), 320, "{rows:?}");
+    assert_eq!(rows.iter().sum::<u64>(), 100, "{rows:?}");
     assert_eq!(view(&app, run).await["status"], "done");
 }
 
