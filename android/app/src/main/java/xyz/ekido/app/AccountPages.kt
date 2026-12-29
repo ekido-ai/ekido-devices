@@ -45,7 +45,7 @@ fun AccountPage(account: Account, trail: Trail) {
     val scope = rememberCoroutineScope()
     LaunchedEffect(account.signedIn) { if (account.person == null) account.refresh() }
     var leaving by remember { mutableStateOf(false) }
-    Page(stringResource(R.string.tab_account)) {
+    Page(stringResource(R.string.tab_account), trail::back) {
         val person = account.person
         if (!account.signedIn) {
             Words(stringResource(R.string.account_signed_out), color = look.soft, top = 8.dp)
@@ -64,14 +64,12 @@ fun AccountPage(account: Account, trail: Trail) {
                     person.teams.forEach { Choice(it.name, it.id == team.id) { account.choose(it); scope.launch { account.refresh() } } }
                 }
                 Heading(team.name)
-                Line()
                 Item(stringResource(R.string.people), role(team.role), onClick = { trail.go("team") })
                 Item(stringResource(R.string.keys), stringResource(R.string.keys_short), onClick = { trail.go("keys") })
                 Item(stringResource(R.string.plan), stringResource(R.string.plan_short), onClick = { trail.go("plan") })
             }
         }
         Heading(stringResource(R.string.the_app))
-        Line()
         if (Build.VERSION.SDK_INT >= 33) Item(stringResource(R.string.language), stringResource(R.string.language_text), onClick = {
             runCatching { context.startActivity(Intent(Settings.ACTION_APP_LOCALE_SETTINGS, Uri.fromParts("package", context.packageName, null))) }
         })
@@ -152,7 +150,6 @@ fun TeamPage(account: Account, back: () -> Unit) {
     Page(stringResource(R.string.people), back) {
         Words(team.name, color = look.soft, top = 6.dp)
         Spacer(Modifier.height(16.dp))
-        Line()
         when {
             members.value == null && members.error == null -> Waiting()
             members.value == null -> Problem(members.error, members.again)
@@ -208,7 +205,6 @@ fun KeysPage(account: Account, back: () -> Unit) {
             Quiet(stringResource(R.string.stored_it)) { secret = null; copied = false }
         }
         Spacer(Modifier.height(16.dp))
-        Line()
         when {
             keys.value == null && keys.error == null -> Waiting()
             keys.value == null -> Problem(keys.error, keys.again)
@@ -252,7 +248,6 @@ fun PlanPage(account: Account, back: () -> Unit) {
     Page(stringResource(R.string.plan), back) {
         val (all, mine) = plans.value ?: run { if (plans.error == null) Waiting() else Problem(plans.error, plans.again); return@Page }
         Spacer(Modifier.height(16.dp))
-        Line()
         val number = NumberFormat.getIntegerInstance(java.util.Locale("en", "IN"))
         all.forEach { plan ->
             val price = if (plan.totalPaise == 0L) stringResource(R.string.free) else stringResource(R.string.a_month, rupees(plan.totalPaise))
@@ -286,7 +281,7 @@ fun DataPage(account: Account, trail: Trail) {
             busy = true
             error = null
             scope.launch {
-                attempt { account.platform.deleteMe() }.onSuccess { account.clear(); trail.open(Tab.HOME) }.onFailure { error = it }
+                attempt { account.platform.deleteMe() }.onSuccess { account.clear(); trail.open(Tab.TRAIN) }.onFailure { error = it }
                 busy = false
             }
         }

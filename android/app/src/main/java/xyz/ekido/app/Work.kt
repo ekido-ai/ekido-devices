@@ -3,9 +3,15 @@ package xyz.ekido.app
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -14,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -23,10 +30,10 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import java.io.IOException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -35,56 +42,6 @@ import kotlinx.coroutines.launch
 fun While(key: Any?, seconds: Long, block: suspend () -> Boolean) {
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(key) { owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { while (block()) delay(seconds * 1000) } }
-}
-
-// ---------------------------------------------------------------- home
-
-@Composable
-fun Home(account: Account, trail: Trail) {
-    While(account.signedIn to account.team?.id, 10) { account.refresh(); account.signedIn }
-    val phone = rememberPhone(account.store)
-    val running = account.jobs?.filter { it.running }.orEmpty()
-    Page {
-        Words(stringResource(R.string.app_name), style = Type.lead, top = 20.dp)
-        val first = running.firstOrNull()
-        if (first != null) {
-            Spacer(Modifier.height(20.dp))
-            Relay(Modifier.fillMaxWidth().height(120.dp), part = first.part ?: 0.12f, moving = true)
-            Words(taskName(first.task, first.title), style = Type.title, top = 20.dp)
-            Words(progress(first), color = look.soft, top = 6.dp)
-            Quiet(stringResource(R.string.follow)) { trail.go("job/${first.id}") }
-            running.drop(1).forEach { job -> Item(taskName(job.task, job.title), progress(job), onClick = { trail.go("job/${job.id}") }) }
-        } else {
-            Spacer(Modifier.height(20.dp))
-            Relay(Modifier.fillMaxWidth().height(120.dp), moving = phone.now.step == Step.WORKING)
-            Words(stringResource(R.string.home_title), style = Type.hero, top = 20.dp)
-            Words(stringResource(R.string.home_text), color = look.soft, top = 10.dp)
-            Spacer(Modifier.height(20.dp))
-            Big(stringResource(R.string.train_model)) { trail.open(Tab.TRAIN) }
-        }
-
-        if (!account.signedIn) {
-            Heading(stringResource(R.string.have_account))
-            Words(stringResource(R.string.have_account_text), color = look.soft)
-            Quiet(stringResource(R.string.sign_in)) { trail.go("signin") }
-        } else {
-            Problem(account.trouble)
-            account.models?.takeIf { it.isNotEmpty() }?.let { models ->
-                Heading(stringResource(R.string.tab_models))
-                models.take(3).forEach { ModelItem(it, trail) }
-                if (models.size > 3) Quiet(stringResource(R.string.all_models, models.size)) { trail.open(Tab.MODELS) }
-            }
-        }
-
-        Heading(stringResource(R.string.this_phone))
-        if (account.store.deviceId == null) Item(stringResource(R.string.earn_title), stringResource(R.string.earn_short), onClick = { trail.open(Tab.EARN) })
-        else Item(WorkService.words(LocalContext.current, phone.now), stringResource(R.string.today), milli(phone.me?.today?.milliPaise ?: 0), look.ink, onClick = { trail.open(Tab.EARN) })
-
-        account.jobs?.filter { !it.running }?.take(5)?.takeIf { it.isNotEmpty() }?.let { past ->
-            Heading(stringResource(R.string.earlier))
-            past.forEach { job -> Item(taskName(job.task, job.title), stage(job), job.score?.let(::percent), onClick = { trail.go("job/${job.id}") }) }
-        }
-    }
 }
 
 @Composable
@@ -103,99 +60,64 @@ private fun progress(job: Job): String {
     return if (job.running && part != null) stringResource(R.string.stage_percent, stage(job), Math.round(part * 100)) else stage(job)
 }
 
-// ---------------------------------------------------------------- train
-
-@Composable
-fun rememberTasks(account: Account): Pair<Result<List<Task>>?, () -> Unit> {
-    var tries by remember { mutableStateOf(0) }
-    var tasks by remember { mutableStateOf(known?.let { Result.success(it) }) }
-    LaunchedEffect(tries) { if (tasks?.isSuccess != true) { tasks = null; tasks = attempt { account.platform.tasks() }.onSuccess { known = it } } }
-    return tasks to { tries++ }
-}
-private var known: List<Task>? = null
-
-@Composable
-fun TrainTasks(account: Account, trail: Trail) {
-    val (tasks, again) = rememberTasks(account)
-    Page(stringResource(R.string.train_title)) {
-        Words(stringResource(R.string.train_text), color = look.soft, top = 8.dp)
-        Spacer(Modifier.height(20.dp))
-        when {
-            tasks == null -> Waiting()
-            tasks.isFailure -> Problem(tasks.exceptionOrNull(), again)
-            else -> { Line(); tasks.getOrThrow().forEach { Item(taskName(it.id, it.title), stringResource(R.string.passes_at, percent(it.floor)), onClick = { trail.go("task/${it.id}") }) } }
-        }
-        Heading(stringResource(R.string.how_title))
-        Words(stringResource(R.string.how_1), top = 8.dp)
-        Words(stringResource(R.string.how_2), top = 12.dp)
-        Words(stringResource(R.string.how_3), top = 12.dp)
-    }
-}
-
-@Composable
-fun TaskPage(account: Account, trail: Trail, id: String) {
-    val (tasks, again) = rememberTasks(account)
-    val task = tasks?.getOrNull()?.firstOrNull { it.id == id }
-    Page(taskName(id, task?.title), trail::back) {
-        if (task == null) { if (tasks == null) Waiting() else Problem(tasks.exceptionOrNull() ?: IOException(), again); return@Page }
-        Heading(stringResource(R.string.you_bring), top = 20.dp)
-        Words(stringResource(R.string.you_bring_text, task.input, task.answer), color = look.soft)
-        if (task.labels.isNotEmpty()) Words(stringResource(R.string.answers_allowed, task.labels.joinToString(", ")), color = look.soft, top = 8.dp)
-        val example = Platform.example(id)
-        if (example.isNotEmpty()) Note(stringResource(R.string.example, example))
-        Heading(stringResource(R.string.the_bar))
-        Words(stringResource(R.string.the_bar_text, percent(task.floor)), color = look.soft)
-        Spacer(Modifier.height(28.dp))
-        when {
-            !account.signedIn -> Big(stringResource(R.string.sign_in_to_train)) { trail.go("signin") }
-            account.person == null -> if (account.trouble != null) Problem(account.trouble) else Waiting()
-            account.team == null -> NewTeam(account)
-            else -> {
-                Big(stringResource(R.string.add_examples)) { trail.go("site/train?recipe=$id") }
-                Words(stringResource(R.string.add_examples_text), style = Type.small, color = look.soft, top = 12.dp)
-            }
-        }
-    }
-}
-
 // ---------------------------------------------------------------- models and jobs
 
-@Composable
-fun ModelItem(model: Job, trail: Trail) {
-    val bar = model.floor?.let { stringResource(R.string.bar_was, percent(it)) }
-    val at = day(model.finished)
-    Item(taskName(model.task, model.title), listOfNotNull(at, bar).joinToString(" · ").ifEmpty { null }, model.score?.let(::percent), look.ink, onClick = { trail.go("job/${model.id}") })
-}
-
+/** What trains now, big and saffron, and under it what is finished. Without an account this tab is the sign-in itself. */
 @Composable
 fun Models(account: Account, trail: Trail) {
+    if (!account.signedIn) { SignIn(account, title = stringResource(R.string.models_signed_out)) { }; return }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(account.signedIn, account.team?.id) { account.refresh() }
-    Page(stringResource(R.string.tab_models)) {
-        val models = account.models
+    While(account.team?.id, 10) { account.refresh(); account.signedIn }
+    val jobs = account.jobs
+    val models = account.models
+    Page {
         when {
-            !account.signedIn -> {
-                Words(stringResource(R.string.models_signed_out), color = look.soft, top = 8.dp)
-                Spacer(Modifier.height(20.dp))
-                Big(stringResource(R.string.sign_in)) { trail.go("signin") }
-            }
-            models == null && account.trouble != null -> Problem(account.trouble) { scope.launch { account.refresh() } }
-            account.person != null && account.team == null -> { Words(stringResource(R.string.team_first), color = look.soft, top = 8.dp); Spacer(Modifier.height(16.dp)); NewTeam(account) }
-            models == null -> Waiting()
-            models.isEmpty() -> {
-                Words(stringResource(R.string.no_models), color = look.soft, top = 8.dp)
-                Spacer(Modifier.height(20.dp))
-                Big(stringResource(R.string.train_model)) { trail.open(Tab.TRAIN) }
-            }
+            account.person != null && account.team == null -> { Words(stringResource(R.string.team_first), style = Type.title, top = 12.dp); Spacer(Modifier.height(16.dp)); NewTeam(account) }
+            jobs == null || models == null -> if (account.trouble != null) Problem(account.trouble) { scope.launch { account.refresh() } } else Waiting()
             else -> {
-                Words(stringResource(R.string.models_text), color = look.soft, top = 8.dp)
-                Spacer(Modifier.height(16.dp))
-                Line()
-                models.forEach { ModelItem(it, trail) }
+                Problem(account.trouble)
+                val running = jobs.filter { it.running }
+                running.forEach { Running(it) { trail.go("job/${it.id}") } }
+                if (models.isEmpty() && running.isEmpty()) {
+                    Words(stringResource(R.string.no_models), style = Type.title, top = 12.dp)
+                    Relay(Modifier.padding(vertical = 32.dp).fillMaxWidth().height(150.dp), part = 0f, thickness = 0.24f)
+                    Big(stringResource(R.string.train_model)) { trail.open(Tab.TRAIN) }
+                }
+                models.forEach { Model(it) { trail.go("job/${it.id}") } }
+                val past = jobs.filter { job -> !job.running && models.none { it.id == job.id } }.take(5)
+                if (past.isNotEmpty()) {
+                    Heading(stringResource(R.string.earlier))
+                    Spacer(Modifier.height(8.dp))
+                    past.forEach { job -> Item(taskName(job.task, job.title), stage(job), job.score?.let(::percent), onClick = { trail.go("job/${job.id}") }) }
+                }
             }
         }
     }
 }
+
+@Composable
+private fun Running(job: Job, open: () -> Unit) =
+    Press(open, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth(), shape = RoundedCornerShape(32.dp), fill = look.saffron) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 24.dp)) {
+            Text(taskName(job.task, job.title), Modifier.padding(horizontal = 24.dp), OnSaffron, style = Type.lead)
+            job.part?.let { Text("${Math.round(it * 100)}%", Modifier.padding(horizontal = 24.dp), OnSaffron, style = Type.number) }
+            Text(stage(job), Modifier.padding(horizontal = 24.dp), OnSaffron, style = Type.body)
+            Relay(Modifier.padding(top = 16.dp).fillMaxWidth().height(90.dp), part = job.part ?: 0.12f, moving = true, band = OnSaffron, track = OnSaffron.copy(alpha = 0.16f))
+        }
+    }
+
+@Composable
+private fun Model(model: Job, open: () -> Unit) =
+    Press(open, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth(), shape = RoundedCornerShape(32.dp)) {
+        Row(Modifier.fillMaxWidth().padding(24.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(taskName(model.task, model.title), color = look.ink, style = Type.lead.copy(fontSize = 20.sp))
+                val under = listOfNotNull(day(model.finished), model.floor?.let { stringResource(R.string.bar_was, percent(it)) }).joinToString(" · ")
+                if (under.isNotEmpty()) Text(under, Modifier.padding(top = 4.dp), look.soft, style = Type.small)
+            }
+            model.score?.let { Text(percent(it), color = look.ink, style = Type.number.copy(fontSize = 48.sp, lineHeight = 52.sp)) }
+        }
+    }
 
 @Composable
 fun JobPage(account: Account, trail: Trail, id: String) {
@@ -210,9 +132,10 @@ fun JobPage(account: Account, trail: Trail, id: String) {
     val now = job
     Page(taskName(now?.task, now?.title), trail::back) {
         if (now == null) { if (error == null) Waiting() else Problem(error) { tries++ }; return@Page }
-        Spacer(Modifier.height(20.dp))
-        Relay(Modifier.fillMaxWidth().height(110.dp), part = if (now.stage == "refunded" || now.stage == "cancelled") 0f else now.part ?: 0.12f, moving = now.running)
-        Words(progress(now), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Type.title, top = 20.dp)
+        val big = now.score ?: now.part?.toDouble()?.takeIf { now.running }
+        if (big != null) Words(percent(big), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Type.number.copy(fontSize = 104.sp, lineHeight = 108.sp, letterSpacing = (-4).sp), top = 16.dp)
+        Words(stage(now), style = Type.lead.copy(fontSize = 20.sp), top = if (big == null) 16.dp else 0.dp)
+        Relay(Modifier.padding(vertical = 20.dp).fillMaxWidth().height(130.dp), part = if (now.stage == "refunded" || now.stage == "cancelled") 0f else now.part ?: 0.12f, moving = now.running, thickness = 0.24f)
         Words(stringResource(when {
             now.stage == "starting" && now.waiting -> R.string.lead_waiting
             now.stage == "starting" -> R.string.lead_starting
@@ -225,7 +148,6 @@ fun JobPage(account: Account, trail: Trail, id: String) {
         Problem(error)
 
         Spacer(Modifier.height(24.dp))
-        Line()
         if (now.score != null && now.floor != null) Item(stringResource(R.string.quality), stringResource(if (now.passed == true) R.string.bar_passed else R.string.bar_missed, percent(now.floor)), percent(now.score), look.ink)
         else if (now.floor != null) Item(stringResource(R.string.quality), stringResource(R.string.bar_needed, percent(now.floor)))
         if (now.stage == "training" && now.total != null) Item(stringResource(R.string.steps), left(now), stringResource(R.string.of, now.done, now.total), look.ink)
