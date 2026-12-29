@@ -19,8 +19,9 @@ int main(int argc, char** argv) {
     const auto opening = std::chrono::steady_clock::now();
     Loaded* loaded = open_model(argv[1], std::getenv("EKIDO_SAVED"));
     if (loaded == nullptr) return 3;
+    if (std::getenv("EKIDO_GROUPS")) groups = atoi(std::getenv("EKIDO_GROUPS"));
     if (argc > 3 && !strcmp(argv[3], "every")) loaded->scorer.reset();
-    std::cerr << (loaded->scorer ? "likely words" : "every word") << ": ";
+    std::cerr << (loaded->scorer || loaded->fast ? "likely words" : "every word") << ": ";
     std::cerr << "opened in " << std::chrono::duration<double>(std::chrono::steady_clock::now() - opening).count() << " s, " << (loaded->npu ? (loaded->npu->restored ? "NPU (saved)" : "NPU") : "CPU only") << "\n";
     std::vector<Row> rows;
     std::map<std::string, double> times;
@@ -33,7 +34,6 @@ int main(int argc, char** argv) {
     for (auto& [name, seconds] : times) steps.emplace_back(-seconds, name);
     std::sort(steps.begin(), steps.end());
     for (size_t i = 0; i < steps.size() && i < 14; i++) std::cerr << "  " << -steps[i].first << " s " << steps[i].second << "\n";
-    if (loaded->npu) std::cerr << "[of it on the NPU " << loaded->npu->seconds << " s] ";
     for (auto& row : rows) {
         tokens += row.tokens;
         for (size_t at; (at = row.text.find('\n')) != std::string::npos;) row.text.replace(at, 1, " | ");

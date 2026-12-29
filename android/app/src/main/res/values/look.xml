@@ -1,17 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- What shows before the first screen is drawn, and the notification's colour. The screens' own colours are in Look.kt. -->
 <resources>
     <color name="paper">#FFFFFF</color>
     <color name="ink">#131E29</color>
     <color name="saffron">#FE5000</color>
-    <color name="soft">#55606B</color>
-    <color name="rest">#DDE1E5</color>
-    <color name="bad">#B3261E</color>
     <style name="Ekido" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:colorPrimary">@color/ink</item>
-        <item name="android:colorAccent">@color/saffron</item>
         <item name="android:windowBackground">@color/paper</item>
-        <item name="android:statusBarColor">@color/paper</item>
-        <item name="android:navigationBarColor">@color/paper</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>

@@ -27,6 +27,34 @@ class Store(context: Context) {
         get() = prefs.getLong("clock", 0)
         set(value) = prefs.edit().putLong("clock", value).apply()
 
+    /** The signed-in account's session. Encrypted like the device's key. */
+    var session: String?
+        get() = runCatching { prefs.getString("session", null)?.let { String(decrypt(Base64.decode(it, Base64.NO_WRAP))) } }.getOrNull()
+        set(value) = prefs.edit().putString("session", value?.let { Base64.encodeToString(encrypt(it.toByteArray()), Base64.NO_WRAP) }).apply()
+
+    /** A key this app made to ask one team's models. Encrypted too. */
+    fun modelKey(team: String, mode: String): String? =
+        runCatching { prefs.getString("key.$team.$mode", null)?.let { String(decrypt(Base64.decode(it, Base64.NO_WRAP))) } }.getOrNull()
+
+    fun setModelKey(team: String, mode: String, key: String?) =
+        prefs.edit().putString("key.$team.$mode", key?.let { Base64.encodeToString(encrypt(it.toByteArray()), Base64.NO_WRAP) }).apply()
+
+    /** Everything that belongs to the account. What the phone needs to earn stays. */
+    fun forgetAccount() {
+        val edit = prefs.edit()
+        prefs.all.keys.filter { it == "session" || it == "asked" || it == "asked_at" || it.startsWith("key.") }.forEach { edit.remove(it) }
+        edit.apply()
+    }
+
+    /** The email a sign-in link was asked for on this phone, for as long as such a link works. */
+    var asked: String?
+        get() = prefs.getString("asked", null)?.takeIf { System.currentTimeMillis() - prefs.getLong("asked_at", 0) in 0..15 * 60_000 }
+        set(value) = prefs.edit().putString("asked", value).putLong("asked_at", System.currentTimeMillis()).apply()
+
+    var welcomed: Boolean
+        get() = prefs.getBoolean("welcomed", false)
+        set(value) = prefs.edit().putBoolean("welcomed", value).apply()
+
     fun seed(): ByteArray {
         prefs.getString("seed", null)?.let { return decrypt(Base64.decode(it, Base64.NO_WRAP)) }
         val seed = checkNotNull(Core.newSeed()) { "no random numbers" }

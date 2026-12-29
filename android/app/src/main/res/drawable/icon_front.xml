@@ -1,3 +1,7 @@
+<!-- The mark on the icon, exactly as in the brand kit: the picture is 64 wide there and 72 here. The bands run on past the edge, because the launcher may move them. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:strokeColor="#FE5000" android:strokeWidth="15" android:pathData="M0,67 L36,67 C60,67 48,41 72,41 L108,41" />
+    <group android:translateX="18" android:translateY="18" android:scaleX="1.125" android:scaleY="1.125">
+        <path android:fillColor="#FE5000" android:pathData="M-26,-26 L14,-26 L90,50 L90,90 L50,90 L-26,14 Z" />
+        <path android:fillColor="#E8E9EA" android:pathData="M-26,6 L-26,-10 L74,90 L58,90 Z" />
+    </group>
 </vector>

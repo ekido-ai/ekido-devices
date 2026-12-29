@@ -1,3 +1,8 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="4" android:pathData="M1,17 L6,17 C13,17 11,7 18,7 L23,7" />
+<!-- The mark in one colour, for the notification. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="64" android:viewportHeight="64">
+    <group>
+        <clip-path android:pathData="M14,0 H50 A14,14 0 0 1 64,14 V50 A14,14 0 0 1 50,64 H14 A14,14 0 0 1 0,50 V14 A14,14 0 0 1 14,0 Z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M-26,-26 L14,-26 L90,50 L90,90 L54,90 L-26,10 Z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M-26,16 L-26,30 L34,90 L48,90 Z" />
+    </group>
 </vector>

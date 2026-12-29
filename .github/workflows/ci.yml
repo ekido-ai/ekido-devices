@@ -126,15 +126,51 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: aarch64-linux-android
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: android
+          workspaces: android/native
+      - name: Check the native library
+        working-directory: android/native
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
       - name: Build the native libraries
         run: |
           export ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)"
           bash android/build-native.sh
+          bash android/get-font.sh
       - name: Build and check the app
         working-directory: android
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
-          bash gradlew --no-daemon --console=plain :app:assembleDebug :app:lintDebug
+          bash gradlew --no-daemon --console=plain :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+
+  engine:
+    name: Phone engine (ARM, NPU played by a stand-in)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build openjdk-21-jdk-headless
+      - name: Build the engine
+        run: |
+          export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64
+          cmake -S android/engine -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target ekidoanswers neuron
+      - name: Get the model
+        run: |
+          curl -fsSL --retry 3 -o model.gguf https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q8_0.gguf
+          echo "ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e  model.gguf" | sha256sum -c
+      - name: Compare the answers with llama.cpp's
+        run: |
+          python3 -m venv venv
+          venv/bin/pip install -q numpy==2.3.5 PyYAML==6.0.3 requests==2.32.5 tqdm==4.67.1
+          venv/bin/python android/engine/test/check.py model.gguf build build/_deps/llama-src/gguf-py
