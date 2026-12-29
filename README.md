@@ -58,6 +58,20 @@ node --test fake/*.test.mjs
 
 The Windows app is its own Cargo workspace; run the same commands in `windows/src-tauri`.
 
+## Related repositories
+
+| Repository | Role |
+| --- | --- |
+| [ekido-core](https://github.com/ekido-ai/ekido-core) | Shared library, API contract, and evidence (Python) |
+| [ekido-coordinator](https://github.com/ekido-ai/ekido-coordinator) | Job scheduling, recovery, checkpoints, and settlement (Python) |
+| [ekido-platform](https://github.com/ekido-ai/ekido-platform) | Accounts, teams, API keys, quotes, and test-mode payments (Python) |
+| [ekido-workers](https://github.com/ekido-ai/ekido-workers) | Provider agent, training runtime, verifier, and provider kit (Python) |
+| [ekido-inference](https://github.com/ekido-ai/ekido-inference) | Model serving gateway (Rust) |
+| [ekido-web](https://github.com/ekido-ai/ekido-web) | Web app and in-browser PII remover (TypeScript, Rust/Wasm) |
+| [ekido-contracts](https://github.com/ekido-ai/ekido-contracts) | Escrow, provider registry, and proof anchor contracts (Solidity) |
+| [ekido-infra](https://github.com/ekido-ai/ekido-infra) | Deployment configs, end-to-end tests, and operations runbook |
+| [.github](https://github.com/ekido-ai/.github) | Organisation profile |
+
 ## Contributing
 
 Open a pull request using `.github/pull_request_template.md`. The team reviews first, then Piyush. Merging does not deploy to live: promotions are managed in [ekido-infra](https://github.com/ekido-ai/ekido-infra).
