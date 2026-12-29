@@ -209,10 +209,12 @@ class WorkService : Service() {
 
     /** A warm phone works at a slower, steady pace, so it doesn't run hot, stop and start again. */
     private fun rest(worked: Long) {
+        // The outside of a phone gets hot before its battery does, and Android then slows everything down for its owner too.
+        val status = if (Build.VERSION.SDK_INT >= 29) getSystemService(PowerManager::class.java).currentThermalStatus else 0
         val times = when {
-            condition.temperature < COOL_AGAIN -> 0
-            condition.temperature < COOL_AGAIN + 10 -> 1
-            else -> 3
+            condition.temperature >= COOL_AGAIN + 10 || status >= PowerManager.THERMAL_STATUS_SEVERE -> 3
+            condition.temperature >= COOL_AGAIN || status >= PowerManager.THERMAL_STATUS_MODERATE -> 1
+            else -> 0
         }
         val end = System.nanoTime() + worked * times * 1_000_000
         while (blocker() == null) {
