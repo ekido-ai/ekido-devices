@@ -243,12 +243,12 @@ async fn view(app: &impl Api, run: Uuid) -> Value {
 #[actix_web::test]
 async fn two_phones_share_a_run_and_one_is_unplugged_midway() {
     let (app, store) = service!();
-    let run = start(&app, &store, 23, 1).await;
+    let run = start(&app, &store, 71, 1).await;
     let (a, b) = (Phone::join(&app).await, Phone::join(&app).await);
 
     // Phone A does one piece, takes another and is never heard of in time again.
     let (_, first) = a.lease(&app).await;
-    assert_eq!(first["rows"].as_array().unwrap().len(), 5);
+    assert_eq!(first["rows"].as_array().unwrap().len(), 16);
     assert_eq!(a.answer(&app, &first, None).await.0, 200);
     let (_, lost) = a.lease(&app).await;
     assert_ne!(lost["piece_id"], first["piece_id"]);
@@ -275,10 +275,10 @@ async fn two_phones_share_a_run_and_one_is_unplugged_midway() {
     let end = view(&app, run).await;
     assert_eq!(
         (&end["status"], &end["rows_done"]),
-        (&json!("done"), &json!(23))
+        (&json!("done"), &json!(71))
     );
-    assert_eq!(a.paid(&app).await, (5, 1250));
-    assert_eq!(b.paid(&app).await, (18, 4500));
+    assert_eq!(a.paid(&app).await, (16, 4000));
+    assert_eq!(b.paid(&app).await, (55, 13750));
     let answers = ours(
         &app,
         "GET",
@@ -293,7 +293,7 @@ async fn two_phones_share_a_run_and_one_is_unplugged_midway() {
             &json!({"index": i, "answer": format!("answer to sample row {i}")})
         );
     }
-    assert_eq!(answers["answers"].as_array().unwrap().len(), 23);
+    assert_eq!(answers["answers"].as_array().unwrap().len(), 71);
     let few = ours(
         &app,
         "GET",
@@ -525,7 +525,7 @@ async fn an_incomplete_result_is_refused_and_can_be_sent_again() {
 #[actix_web::test]
 async fn a_cancelled_run_keeps_what_is_done_and_hands_out_nothing_more() {
     let (app, store) = service!();
-    let run = start(&app, &store, 10, 1).await;
+    let run = start(&app, &store, 32, 1).await;
     let phone = Phone::join(&app).await;
     let (_, piece) = phone.lease(&app).await;
     phone.answer(&app, &piece, None).await;
@@ -539,7 +539,7 @@ async fn a_cancelled_run_keeps_what_is_done_and_hands_out_nothing_more() {
     .await;
     assert_eq!(
         (&end["status"], &end["rows_done"]),
-        (&json!("cancelled"), &json!(5))
+        (&json!("cancelled"), &json!(16))
     );
     assert_eq!(phone.answer(&app, &held, None).await.0, 409);
     assert_eq!(phone.lease(&app).await.0, 204);
@@ -560,7 +560,7 @@ async fn an_old_run_fails_instead_of_waiting_for_ever() {
 #[actix_web::test]
 async fn many_phones_at_once_never_share_a_piece() {
     let (app, store) = service!();
-    let run = start(&app, &store, 100, 1).await;
+    let run = start(&app, &store, 320, 1).await;
     let mut phones = vec![];
     for _ in 0..8 {
         phones.push(Phone::join(&app).await);
@@ -578,7 +578,7 @@ async fn many_phones_at_once_never_share_a_piece() {
         }
     };
     let rows = futures_util::future::join_all(phones.into_iter().map(work)).await;
-    assert_eq!(rows.iter().sum::<u64>(), 100, "{rows:?}");
+    assert_eq!(rows.iter().sum::<u64>(), 320, "{rows:?}");
     assert_eq!(view(&app, run).await["status"], "done");
 }
 
