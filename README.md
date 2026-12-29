@@ -8,7 +8,7 @@
 ![Licence](https://img.shields.io/badge/licence-all%20rights%20reserved-131E29)
 ![Language](https://img.shields.io/badge/language-Rust-FE5000)
 
-Status: early. The service can hand out work, compare copies and count earnings, and its tests pass against a real Postgres. It is not running anywhere yet, the Android app isn't written, and no phone has done any work through it.
+Status: early. The service can hand out work, compare copies and count earnings, and its tests pass against a real Postgres, but it is not running anywhere yet. The first Android app does real work on one phone, against the stand-in server in `fake/`. The app and the real service have not been tried together.
 
 ## What is here
 
@@ -17,10 +17,10 @@ Status: early. The service can hand out work, compare copies and count earnings,
 | `docs/api/devices-v1.md` | What a phone calls: ask for a piece, send the answers | Written |
 | `docs/api/bulk-runs-v1.md` | What the website calls to run a model over a file | Written |
 | `core/` | Shared Rust code: signing, messages, file checks | Works |
-| `server/` | The service that hands out the pieces (port 8030) | Only says it is up |
-| `fake/` | A stand-in for the bulk-run routes, for building the website | Works |
+| `server/` | The service that hands out the pieces (port 8030) | Works in tests, not deployed |
+| `fake/` | Stand-ins: the bulk-run routes for the website, the phone's routes for the app | Work |
 | `windows/` | The Windows app | A window that opens |
-| `android/` | The Android app | Not started |
+| `android/` | The Android app: Kotlin, the shared Rust core and llama.cpp | First version, tried on one phone |
 
 ## How it works
 
@@ -43,6 +43,20 @@ For now only invited devices take part, only with our own sample data, and only 
 ```bash
 node fake/server.mjs     # the bulk-run API with made-up answers, http://127.0.0.1:8031
 cargo run -p ekido-devices
+```
+
+The Android app needs JDK 21, the Android SDK with an NDK, CMake, Ninja, and `rustup target add aarch64-linux-android`:
+
+```bash
+ANDROID_NDK_HOME=<ndk folder> bash android/build-native.sh   # the Rust core and the model engine
+cd android && ./gradlew :app:installDebug
+```
+
+The debug app talks to `127.0.0.1:8030` on your computer. To give it work without a database, make a JSON list of prompts, take a GGUF model, and run:
+
+```bash
+node fake/phones.mjs prompts.json model.gguf
+adb reverse tcp:8030 tcp:8030     # then join with the code test-invite
 ```
 
 ## Tests
