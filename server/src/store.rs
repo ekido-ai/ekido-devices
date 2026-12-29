@@ -14,7 +14,8 @@ use crate::{
     error::ApiError,
 };
 
-const ROWS_PER_PIECE: usize = 5;
+/// Measured on a phone: it answers 16 rows side by side, faster than smaller or larger groups.
+const ROWS_PER_PIECE: usize = 16;
 /// Two of ten pieces are done twice. A phone can't tell which.
 const TWICE_OUT_OF_256: u8 = 51;
 /// ₹2.50 for 1,000 rows, in thousandths of a paisa. Test money.
