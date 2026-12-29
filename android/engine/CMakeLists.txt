@@ -10,6 +10,8 @@ endforeach()
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 set(GGML_LLAMAFILE OFF CACHE BOOL "" FORCE)
+# Arm's own multiplication code (Apache 2.0, pinned by llama.cpp). The 8-bit model ran clearly faster with it on a Cortex-A78 phone, most of all when warm.
+set(GGML_CPU_KLEIDIAI ON CACHE BOOL "" FORCE)
 # Needs a chip from about 2018 or newer; the app checks for it and says so on an older phone.
 set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16" CACHE STRING "" FORCE)
 FetchContent_Declare(llama GIT_REPOSITORY https://github.com/ggml-org/llama.cpp GIT_TAG b1b770d90d94cad9e9ea5b993bdbc383a522fb28)
