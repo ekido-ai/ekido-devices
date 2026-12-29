@@ -1,12 +1,13 @@
 // A stand-in for the phone's routes in docs/api/devices-v1.md, to try the Android app without a database.
 // It checks signatures like the real service, but pays every answer and compares nothing.
-//   node fake/phones.mjs <prompts.json> <model.gguf>       then: adb reverse tcp:8030 tcp:8030
+//   node fake/phones.mjs <prompts.json> <model.gguf> [phones.json]       then: adb reverse tcp:8030 tcp:8030
+// phones.json remembers who joined, so a restart doesn't lose them.
 import { createServer } from "node:http";
 import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
-import { createReadStream, readFileSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const PIECE_ROWS = 5;
+const PIECE_ROWS = 16;
 const PAY = 250; // thousandths of a paisa for a row
 const ED25519 = Buffer.from("302a300506032b6570032100", "hex"); // what DER puts in front of the 32 key bytes
 
@@ -17,8 +18,9 @@ class Refused extends Error {
   }
 }
 
-export function createPhones({ prompts, model, invite = "test-invite", log = () => {} }) {
-  const devices = new Map();
+export function createPhones({ prompts, model, invite = "test-invite", log = () => {}, known = {}, remember = () => {} }) {
+  const newDevice = (key) => ({ key, rows: 0, pieces: 0, piece: null });
+  const devices = new Map(Object.entries(known).map(([id, key]) => [id, newDevice(key)]));
   const nonces = new Set();
   const waiting = [];
   for (let i = 0; i + PIECE_ROWS <= prompts.length; i += PIECE_ROWS) waiting.push({ id: randomUUID(), lease: 0, prompts: prompts.slice(i, i + PIECE_ROWS) });
@@ -47,7 +49,8 @@ export function createPhones({ prompts, model, invite = "test-invite", log = () 
       check(request, body, data.public_key);
       if (data.invite !== invite) throw new Refused(403, "INVITE_INVALID");
       const id = randomUUID();
-      devices.set(id, { key: data.public_key, rows: 0, pieces: 0, piece: null });
+      devices.set(id, newDevice(data.public_key));
+      remember(Object.fromEntries([...devices].map(([each, device]) => [each, device.key])));
       log("joined", data.hardware);
       return [201, { device_id: id }];
     }
@@ -106,10 +109,12 @@ export function createPhones({ prompts, model, invite = "test-invite", log = () 
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  const [, , promptsFile, path] = process.argv;
+  const [, , promptsFile, path, phonesFile] = process.argv;
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk);
   const model = { path, sha256: hash.digest("hex"), bytes: statSync(path).size, url: "http://127.0.0.1:8030/model.gguf" };
   const log = (...words) => console.log(new Date().toLocaleTimeString("en-GB"), ...words);
-  createPhones({ prompts: JSON.parse(readFileSync(promptsFile, "utf8")), model, log }).listen(8030, "127.0.0.1", () => log("ready, invite: test-invite"));
+  const known = phonesFile && existsSync(phonesFile) ? JSON.parse(readFileSync(phonesFile, "utf8")) : {};
+  const remember = (phones) => phonesFile && writeFileSync(phonesFile, JSON.stringify(phones));
+  createPhones({ prompts: JSON.parse(readFileSync(promptsFile, "utf8")), model, log, known, remember }).listen(8030, "127.0.0.1", () => log("ready, invite: test-invite"));
 }

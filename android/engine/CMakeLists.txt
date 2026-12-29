@@ -18,3 +18,9 @@ FetchContent_MakeAvailable(llama)
 add_library(ekidoengine SHARED engine.cpp)
 target_link_libraries(ekidoengine PRIVATE llama log)
 target_link_options(ekidoengine PRIVATE -Wl,-z,max-page-size=16384 -Wl,--exclude-libs,ALL)
+
+# Two tools for a phone's shell: how fast settings are, and what the app's own engine answers.
+add_executable(ekidobench EXCLUDE_FROM_ALL bench.cpp)
+target_link_libraries(ekidobench PRIVATE llama)
+add_executable(ekidoanswers EXCLUDE_FROM_ALL answers.cpp)
+target_link_libraries(ekidoanswers PRIVATE llama)

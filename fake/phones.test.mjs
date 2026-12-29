@@ -8,7 +8,7 @@ const model = { path: import.meta.filename, sha256: "0".repeat(64), bytes: 100, 
 const condition = { charging: true, unmetered: true, battery_percent: 60, battery_temp_dc: 330 };
 
 async function phone(t) {
-  const server = createPhones({ prompts: Array.from({ length: 5 }, (_, i) => `row ${i}`), model }).listen(0, "127.0.0.1");
+  const server = createPhones({ prompts: Array.from({ length: 16 }, (_, i) => `row ${i}`), model }).listen(0, "127.0.0.1");
   t.after(() => server.close());
   await once(server, "listening");
   const keys = generateKeyPairSync("ed25519");
@@ -33,10 +33,10 @@ async function phone(t) {
 test("a phone gets a piece, does it once and is paid once", async (t) => {
   const call = await phone(t);
   const { body: piece } = await call("POST", "/v1/work/lease", { condition, models: [] });
-  assert.equal(piece.rows.length, 5);
+  assert.equal(piece.rows.length, 16);
   const result = { lease: piece.lease, answers: piece.rows.map((row) => ({ index: row.index, text: "x", tokens: 1 })), milliseconds: 5, condition };
   for (let i = 0; i < 2; i++) assert.deepEqual((await call("POST", `/v1/work/${piece.piece_id}/result`, result)).body, { accepted: true });
-  assert.equal((await call("GET", "/v1/devices/me")).body.today.milli_paise, 1250);
+  assert.equal((await call("GET", "/v1/devices/me")).body.today.milli_paise, 4000);
   assert.equal((await call("POST", "/v1/work/lease", { condition, models: [] })).status, 204);
 });
 
