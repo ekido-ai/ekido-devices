@@ -1,6 +1,7 @@
 // The model engine for `xyz.ekido.app.Engine`: loads one model and answers a piece's rows side by side.
 // Always takes the likeliest next word, like our own checkers, so two phones can be compared.
 
+#include <android/log.h>
 #include <jni.h>
 #include <sched.h>
 
@@ -15,19 +16,25 @@
 #include <vector>
 
 #include "ggml-cpu.h"
+#include "fast.h"
 #include "llama.h"
 #include "npu.h"
 #include "scorer.h"
 
-extern ggml_custom1_op_t ekido_big_block;  // in our patch to llama.cpp
-extern thread_local int ekido_lane;
-
 namespace {
 
 std::atomic<bool> stop_now{false};
+
+// Times only, never what a row says: in the phone's log for the app, and on screen for the test tool.
+template <typename... T>
+void report(const char* format, T... values) {
+    __android_log_print(ANDROID_LOG_INFO, "ekido-engine", format, values...);
+    if (std::getenv("EKIDO_TIMES")) { std::fprintf(stderr, format, values...); std::fputc('\n', stderr); }
+}
 constexpr int kSlots = 16;  // measured on a Cortex-A78 phone: 16 rows at once is the fastest, and 20 is several times slower
 constexpr int kMaxContext = 16384;
 constexpr int kThreads = 4;
+int groups = 2;  // of rows, with the NPU: one is on the CPU while another is on the NPU
 
 int core_of[kThreads] = {-1, -1, -1, -1};  // of each thread of a group; 0 is the one that calls the library
 
@@ -88,15 +95,7 @@ struct Loaded {
     ggml_threadpool* threads;
     std::unique_ptr<Scorer> scorer;  // null: score every word
     std::unique_ptr<Npu> npu;        // null: the CPU does everything
-    ggml_threadpool* lanes[Npu::kLanes] = {};  // with the NPU: helpers for each group of rows, as one group waits while the other computes
-};
-
-struct Row {
-    std::vector<llama_token> prompt;
-    std::string text;
-    int tokens = 0;
-    int logits = -1;  // where this row's next word is in the last batch
-    bool done = false;
+    std::unique_ptr<Fast> fast;      // with the NPU: does all the work, and `model` only knows the words
 };
 
 void add(llama_batch& batch, llama_token token, int pos, int first, int count, bool logits) {
@@ -222,174 +221,43 @@ bool answer(const Loaded& loaded, Row* rows, int count, int max_tokens) {
         if (first) read = ggml_time_us() - start;
         first = false;
     }
-    if (std::getenv("EKIDO_TIMES")) std::fprintf(stderr, "[%d rows, %d words, first %d shared: reading %.2f s, writing %.2f s, of it scoring %.2f s]\n", count, total, same, read / 1e6, (ggml_time_us() - start - read) / 1e6, scoring / 1e6);
+    report("[%d rows, %d words, first %d shared: reading %.2f s, writing %.2f s, of it scoring %.2f s]", count, total, same, read / 1e6, (ggml_time_us() - start - read) / 1e6, scoring / 1e6);
     llama_batch_free(batch);
     llama_free(context);
     return ok;
 }
 
-// The same with the NPU, which always takes Npu::kRows words at once. So every row moves one word a step, whether it is still
-// reading or already writing, and a row that is finished makes room for the next one.
-struct NpuWork {
-    std::vector<Row>& rows;
-    int max_tokens, slots, same, per_row;
-    int waiting = 0;  // the next row nobody has taken; only read and changed while holding the CPU
-    std::atomic<bool> ok{true};
-};
-
-void answer_lane(const Loaded& loaded, NpuWork& work, int lane) {
-    std::lock_guard<std::mutex> computing(loaded.npu->cpu);
-    ekido_lane = lane;
-    std::vector<Row>& rows = work.rows;
-    const llama_vocab* vocab = llama_model_get_vocab(loaded.model);
-    const int count = static_cast<int>(rows.size()), max_tokens = work.max_tokens, slots = work.slots, same = work.same, per_row = work.per_row;
-    Scorer& scorer = *loaded.scorer;
-    llama_context_params params = llama_context_default_params();
-    params.n_ctx = per_row * (slots + 1);
-    params.n_seq_max = slots + 1;
-    params.kv_unified = false;  // each row looks only at its own words
-    params.n_batch = params.n_ubatch = Npu::kRows;
-    params.n_outputs_max = std::max(Npu::kRows, slots + 1);
-    params.n_threads = params.n_threads_batch = kThreads;
-    params.abort_callback = [](void*) { return stop_now.load(); };
-    params.embeddings = true;
-    params.pooling_type = LLAMA_POOLING_TYPE_LAST;
-    if (step_times != nullptr) params.cb_eval = time_step;
-    llama_context* context = llama_init_from_model(loaded.model, params);
-    if (context == nullptr) { work.ok = false; return; }
-    llama_attach_threadpool(context, loaded.lanes[lane], loaded.lanes[lane]);
-    llama_batch batch = llama_batch_init(Npu::kRows, 0, 1);
-    llama_memory_t memory = llama_get_memory(context);
-    bool ok = true;
-    for (int from = 0; ok && from < same; from += Npu::kRows) {
-        batch.n_tokens = 0;
-        for (int at = from; at < std::min(same, from + Npu::kRows); at++) add(batch, rows[0].prompt[at], at, slots, 1, true);
-        ok = !stop_now && llama_decode(context, batch) == 0 && !loaded.npu->failed;
-    }
-
-    struct Slot { int row = -1, at = 0; llama_token next = 0; };
-    std::vector<Slot> slot(slots);
-    int busy = 0;
-    auto fill = [&](int i) {
-        Slot& s = slot[i];
-        llama_memory_seq_rm(memory, i, -1, -1);
-        s.row = work.waiting < count ? work.waiting++ : -1;
-        s.at = 0;
-        if (s.row < 0) return;
-        if (same > 0) llama_memory_seq_cp(memory, slots, i, -1, -1);
-        s.at = same;
-        s.next = rows[s.row].prompt[same];
-        busy++;
-    };
-    for (int i = 0; ok && i < slots; i++) fill(i);
-    std::vector<float> states;
-    std::vector<llama_token> picked;
-    std::vector<int> asking;
-    int steps = 0;
-    double scoring = 0, decoding = 0;
-    const auto start = ggml_time_us();
-    while (ok && work.ok && busy > 0) {
-        batch.n_tokens = 0;
-        for (int i = 0; i < slots; i++) {
-            // A place without a row repeats its last word: the engine splits the step wherever a place is missing, and each part
-            // would cost the NPU a full round.
-            if (slot[i].row < 0 && slot[i].at >= per_row) {
-                llama_memory_seq_rm(memory, i, -1, -1);
-                slot[i].at = 0;
-            }
-            add(batch, slot[i].next, slot[i].at, i, 1, true);
-        }
-        const auto reading = ggml_time_us();
-        if (steps % 8 == 0) {
-            take_cores(loaded.lanes[lane]);
-            take_cores(loaded.threads);
-        }
-        if (stop_now || llama_decode(context, batch) != 0 || loaded.npu->failed) { ok = false; break; }
-        decoding += (ggml_time_us() - reading) / 1e6;
-        steps++;
-        states.clear();
-        asking.clear();
-        for (int i = 0; i < slots; i++) {
-            Slot& s = slot[i];
-            if (s.row < 0) { s.at++; continue; }
-            const Row& row = rows[s.row];
-            if (++s.at < static_cast<int>(row.prompt.size())) {
-                s.next = row.prompt[s.at];
-                continue;
-            }
-            const float* state = llama_get_embeddings_seq(context, i);
-            states.insert(states.end(), state, state + scorer.size());
-            asking.push_back(i);
-        }
-        if (asking.empty()) continue;
-        const auto before = ggml_time_us();
-        ok = scorer.best(states, static_cast<int>(asking.size()), picked);
-        scoring += (ggml_time_us() - before) / 1e6;
-        for (size_t k = 0; ok && k < asking.size(); k++) {
-            Slot& s = slot[asking[k]];
-            Row& row = rows[s.row];
-            const llama_token next = picked[k];
-            const bool end = llama_vocab_is_eog(vocab, next);
-            if (!end) {
-                char piece[256];
-                const int length = llama_token_to_piece(vocab, next, piece, sizeof(piece), 0, false);
-                if (length > 0) row.text.append(piece, length);
-                row.tokens++;
-            }
-            if (end || row.tokens >= max_tokens) {
-                busy--;
-                fill(asking[k]);
-            } else {
-                s.next = next;
-            }
-        }
-    }
-    if (std::getenv("EKIDO_TIMES")) std::fprintf(stderr, "[lane %d of %d places, %d steps: %.2f s, NPU so far %.2f s, waited %.2f s for the NPU and %.2f s for the CPU, scoring %.2f s, engine %.2f s]\n", lane, slots, steps, (ggml_time_us() - start) / 1e6, loaded.npu->seconds, loaded.npu->waited_npu, loaded.npu->waited_cpu, scoring, decoding);
-    llama_batch_free(batch);
-    llama_free(context);
-    if (!ok) work.ok = false;
-}
-
 bool answer_on_npu(const Loaded& loaded, std::vector<Row>& rows, int max_tokens) {
-    // The rows of a run start with the same instruction. It is read once, in a place of its own, and copied to every row.
-    int longest = 0, same = static_cast<int>(rows[0].prompt.size()) - 1;
-    std::vector<llama_token> used;
-    for (const Row& row : rows) {
-        same = std::min(same, static_cast<int>(row.prompt.size()) - 1);
-        same = static_cast<int>(std::mismatch(row.prompt.begin(), row.prompt.begin() + same, rows[0].prompt.begin()).first - row.prompt.begin());
-        longest = std::max(longest, static_cast<int>(row.prompt.size()));
-        used.insert(used.end(), row.prompt.begin(), row.prompt.end());
-    }
-    if (loaded.scorer == nullptr || !loaded.scorer->prepare(std::move(used))) return false;
-    const int per_row = longest + max_tokens, count = static_cast<int>(rows.size());
-    if (per_row > 1024) return false;
-    const int lanes = step_times == nullptr ? std::min(Npu::kLanes, (count + Npu::kRows - 1) / Npu::kRows) : 1;
-    NpuWork work{rows, max_tokens, std::min((count + lanes - 1) / lanes, Npu::kRows), same, per_row};
-    std::vector<std::thread> others;
-    for (int lane = 1; lane < lanes; lane++) others.emplace_back(answer_lane, std::cref(loaded), std::ref(work), lane);
-    answer_lane(loaded, work, 0);
-    for (std::thread& other : others) other.join();
-    return work.ok;
+    const auto start = ggml_time_us();
+    const bool ok = loaded.fast->answer(rows, max_tokens, stop_now, groups);
+    const double seconds = (ggml_time_us() - start) / 1e6;
+    int tokens = 0;
+    for (const Row& row : rows) tokens += row.tokens;
+    report("[%d rows, %d steps: %.1f s, %.0f tokens/s; NPU %.1f s; cores: %.0f%% waiting, %.0f%% choosing words]", int(rows.size()), loaded.fast->steps, seconds, tokens / seconds,
+           loaded.fast->npu_seconds, 25 * loaded.fast->wait_seconds / seconds, 25 * loaded.fast->score_seconds / seconds);
+    return ok;
 }
 
 // With `saved` it tries the NPU first, and keeps the prepared form there, because preparing takes about half a minute.
 Loaded* open_model(const char* path, const char* saved = nullptr) {
-    std::unique_ptr<Npu> npu = saved ? Npu::open(path, saved) : nullptr;
-    Npu::current = npu.get();
-    ekido_big_block = npu ? Npu::step : nullptr;
-    llama_model* model = llama_model_load_from_file(path, llama_model_default_params());
-    if (model == nullptr) return nullptr;
     ggml_threadpool_params params = ggml_threadpool_params_default(kThreads);
     use_fast_cores(params);
-    if (npu) params.poll = 0;  // a helper with nothing to do sleeps at once, as the other group needs its core
+    if (std::unique_ptr<Npu> npu = saved ? Npu::open(path, saved) : nullptr) {
+        llama_model_params only = llama_model_default_params();
+        only.vocab_only = true;
+        llama_model* model = llama_model_load_from_file(path, only);
+        std::unique_ptr<Fast> fast = model ? Fast::open(path, model, *npu, {core_of, core_of + kThreads}) : nullptr;
+        if (fast) return new Loaded{model, nullptr, nullptr, std::move(npu), std::move(fast)};
+        if (model) llama_model_free(model);
+    }
+    llama_model* model = llama_model_load_from_file(path, llama_model_default_params());
+    if (model == nullptr) return nullptr;
     ggml_threadpool* threads = ggml_threadpool_new(&params);
     if (threads == nullptr) {
         llama_model_free(model);
         return nullptr;
     }
-    auto* loaded = new Loaded{model, threads, Scorer::open(path, model, threads, kThreads), std::move(npu)};
-    if (loaded->npu) for (auto& lane : loaded->lanes) lane = ggml_threadpool_new(&params);
-    return loaded;
+    return new Loaded{model, threads, Scorer::open(path, model, threads, kThreads), nullptr, nullptr};
 }
 
 // False when stopped, or when a row doesn't fit.
@@ -405,7 +273,7 @@ bool run_rows(const Loaded& loaded, const std::vector<std::string>& prompts, int
         if (size <= 0) return false;
         rows[i].prompt.resize(size);
     }
-    if (loaded.npu) return answer_on_npu(loaded, rows, max_tokens);
+    if (loaded.fast) return answer_on_npu(loaded, rows, max_tokens);
     for (int from = 0; from < count;) {
         // As many rows as fit, at most kSlots.
         int n = 0, words = 0;
@@ -449,17 +317,15 @@ JNIEXPORT jlong JNICALL Java_xyz_ekido_app_Engine_load(JNIEnv* env, jclass, jstr
 JNIEXPORT void JNICALL Java_xyz_ekido_app_Engine_free(JNIEnv*, jclass, jlong handle) {
     auto* loaded = reinterpret_cast<Loaded*>(handle);
     loaded->scorer.reset();
-    ekido_big_block = nullptr;
-    Npu::current = nullptr;
-    ggml_threadpool_free(loaded->threads);
-    for (auto* lane : loaded->lanes) if (lane) ggml_threadpool_free(lane);
+    loaded->fast.reset();
+    if (loaded->threads) ggml_threadpool_free(loaded->threads);
     llama_model_free(loaded->model);
     delete loaded;
 }
 
 // How many rows it answers at its best speed: enough for every group on the NPU, or one group on the CPU.
 JNIEXPORT jint JNICALL Java_xyz_ekido_app_Engine_rows(JNIEnv*, jclass, jlong handle) {
-    return reinterpret_cast<Loaded*>(handle)->npu ? Npu::kRows * Npu::kLanes : kSlots;
+    return reinterpret_cast<Loaded*>(handle)->npu ? Npu::kRows * groups : kSlots;
 }
 
 JNIEXPORT void JNICALL Java_xyz_ekido_app_Engine_stop(JNIEnv*, jclass, jboolean stop) { stop_now = stop; }
