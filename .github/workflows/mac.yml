@@ -1,0 +1,47 @@
+# On its own, because GitHub has few Mac machines: only a change that can break the Mac app waits for one.
+name: Mac
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "mac/**"
+      - "core/**"
+      - "windows/assets/logo.svg"
+      - "windows/engine/main.cpp"
+      - "windows/icons/icon.ico"
+      - "windows/src/bulk.rs"
+      - "windows/src/i18n.rs"
+      - "windows/src/input.rs"
+      - "windows/src/theme.rs"
+      - ".github/workflows/mac.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: Mac app
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: mac
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: mac
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Put Ekido.app together
+        run: ./bundle.sh
