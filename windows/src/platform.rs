@@ -57,6 +57,8 @@ pub struct Org {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Me {
+    #[serde(default)]
+    pub user_id: Option<String>,
     pub email: Option<String>,
     #[serde(default)]
     pub orgs: Vec<Org>,
@@ -486,6 +488,12 @@ impl Client {
         Ok(())
     }
 
+    /// Links this PC's signed identity note to the signed-in Ekido account (`ekido.xyz/my-devices`).
+    pub fn link_device(&self, body: &Value) -> Result<()> {
+        self.send("POST", "/me/devices", Some(body), 30)?;
+        Ok(())
+    }
+
     pub fn predict(&self, model: &str, key: &str, prompt: &str) -> Result<String> {
         let url = format!("{BASE}/models/{}/predict", segment(model)?);
         let sent = agent(90)
@@ -886,7 +894,7 @@ pub fn rupees(paise: u64) -> String {
 }
 
 /// Windows DPAPI: encrypts for the signed-in Windows user only.
-mod dpapi {
+pub(crate) mod dpapi {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,

@@ -114,6 +114,10 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Fetch Satoshi font for packaging (not committed)
+        run: |
+          & .\get-font.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build release exe and installer
         env:
           RUSTFLAGS: -C target-feature=+crt-static

@@ -59,6 +59,14 @@ impl AppPaths {
         self.kit_dir().join("join.ps1")
     }
 
+    pub fn account_script(&self) -> PathBuf {
+        self.kit_dir().join("account.ps1")
+    }
+
+    pub fn device_linked_file(&self) -> PathBuf {
+        self.data_dir.join("device-linked")
+    }
+
     pub fn is_kit_installed(&self) -> bool {
         is_kit_installed_at(&self.kit_dir())
     }

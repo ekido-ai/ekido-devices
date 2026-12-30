@@ -43,6 +43,8 @@ FunctionEnd
 Section "Ekido"
   SetOutPath "$INSTDIR"
   File "target\release\ekido-windows.exe"
+  CreateDirectory "$INSTDIR\fonts"
+  File /oname=fonts\satoshi.ttf "assets\fonts\satoshi.ttf"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\Ekido"
@@ -64,10 +66,14 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Ekido\Ekido.lnk"
   Delete "$SMPROGRAMS\Ekido\Uninstall Ekido.lnk"
   RMDir "$SMPROGRAMS\Ekido"
+  Delete "$INSTDIR\fonts\satoshi.ttf"
+  RMDir "$INSTDIR\fonts"
   Delete "$INSTDIR\ekido-windows.exe"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINST_KEY}"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Ekido"
+  DeleteRegKey HKCU "Software\Classes\ekido"
 
   IfSilent skip_data
   StrCmp "$LOCALAPPDATA" "" skip_data

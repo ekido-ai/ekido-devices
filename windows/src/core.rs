@@ -14,7 +14,7 @@ use crate::process::{self, ActiveProcess};
 use crate::state::{
     InnerState, PauseReason, SharedState, Snapshot, State, extract_wallet_address, now_unix,
 };
-use crate::{earnings, games, kit};
+use crate::{earnings, games, gpu, kit, shell};
 
 #[derive(Clone)]
 pub struct AppContext {
@@ -47,11 +47,15 @@ impl AppContext {
         }
         let earnings = EarningsSummary::load(&paths.earnings_cache);
         let kit_installed = paths.is_kit_installed();
+        let start_with_windows = shell::is_start_with_windows();
+        let device_linked = false; // Checked against the active signed-in account and provider wallet.
         Ok(Self {
             state: Arc::new(Mutex::new(InnerState::new(
                 settings,
                 earnings,
                 kit_installed,
+                start_with_windows,
+                device_linked,
             ))),
             paths,
             process: ActiveProcess::default(),
@@ -117,31 +121,98 @@ impl AppContext {
         g.settings.save(&self.paths.settings_file)
     }
 
-    pub fn refresh_earnings(&self) {
-        let (coordinator, wallet) = {
-            let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            (
-                g.settings.coordinator_url.clone(),
-                g.settings.wallet_address.clone(),
-            )
+    pub fn set_start_with_windows(&self, on: bool) -> Result<(), String> {
+        shell::set_start_with_windows(on)?;
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        g.start_with_windows = on;
+        g.push_log(if on {
+            "Ekido will start when you sign in to Windows."
+        } else {
+            "Ekido will no longer start with Windows."
+        });
+        Ok(())
+    }
+
+    /// Returns whether `user_id` and the current provider wallet are recorded as linked.
+    pub fn is_linked_for(&self, user_id: &str) -> bool {
+        let wallet = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+            .wallet_address
+            .clone();
+        let Some(wallet) = wallet else {
+            return false;
         };
-        match wallet {
-            Some(wallet) => update_earnings(self, &coordinator, &wallet),
-            None => {
+        read_linked_record(&self.paths.device_linked_file())
+            .is_some_and(|(u, w)| u == user_id && w.eq_ignore_ascii_case(&wallet))
+    }
+
+    pub fn sync_linked_state(&self, user_id: Option<&str>) {
+        let linked = user_id.is_some_and(|uid| self.is_linked_for(uid));
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        g.device_linked = linked;
+    }
+
+    /// Links this PC to the signed-in account using `account.ps1 link --user-id <id>`.
+    /// Records both `user_id` and provider `wallet_address` so another account never appears linked.
+    pub fn link_device_once(&self, user_id: &str, client: &crate::platform::Client) {
+        if self.is_linked_for(user_id) || !self.paths.is_kit_installed() {
+            return;
+        }
+        let wallet = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+            .wallet_address
+            .clone();
+        let body = match earnings::sign_device_link(
+            &self.paths.account_script(),
+            &self.paths.kit_dir(),
+            user_id,
+        ) {
+            Ok(Some(body)) => body,
+            Ok(None) => return,
+            Err(err) => {
                 let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                g.earnings.error =
-                    Some("Start earning once so the app learns this PC's wallet.".to_string());
+                g.push_log(&format!("Could not link PC: {err}"));
+                return;
+            }
+        };
+        match client.link_device(&body) {
+            Ok(()) => {
+                if let Some(wallet) = wallet {
+                    write_linked_record(&self.paths.device_linked_file(), user_id, &wallet);
+                }
+                let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.device_linked = true;
+                g.push_log("Linked this PC to your Ekido account.");
+            }
+            Err(err) => {
+                let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.push_log(&format!("Could not link PC: {}", err.message));
             }
         }
     }
+
+    pub fn refresh_earnings(&self) {
+        if !self.paths.is_kit_installed() {
+            return;
+        }
+        update_earnings(self);
+    }
 }
 
-pub fn update_earnings(ctx: &AppContext, coordinator: &str, wallet: &str) {
-    let result = earnings::fetch_earnings(coordinator, wallet);
+pub fn update_earnings(ctx: &AppContext) {
+    let result = earnings::fetch_via_kit(&ctx.paths.account_script(), &ctx.paths.kit_dir());
     let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
     match result {
         Ok(summary) => {
-            summary.save(&ctx.paths.earnings_cache);
+            if !summary.kit_update_needed {
+                summary.save(&ctx.paths.earnings_cache);
+            }
             g.earnings = summary;
         }
         Err(err) => g.earnings.error = Some(err),
@@ -436,21 +507,32 @@ fn classify_agent_line(line: &str) -> Option<(State, &'static str)> {
 }
 
 pub fn spawn_supervisor(ctx: AppContext) {
-    // Its own thread: a slow network must never delay freeing the GPU for a game.
+    // Earnings thread: polls `account.ps1 earnings` at most once a minute (per Piyush's rule).
     let earnings_ctx = ctx.clone();
     thread::spawn(move || {
         loop {
-            let (coord, wallet) = {
-                let g = earnings_ctx.state.lock().unwrap_or_else(|e| e.into_inner());
-                (
-                    g.settings.coordinator_url.clone(),
-                    g.settings.wallet_address.clone(),
-                )
-            };
-            if let Some(wallet) = wallet {
-                update_earnings(&earnings_ctx, &coord, &wallet);
+            let installed = earnings_ctx
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .kit_installed;
+            if installed {
+                update_earnings(&earnings_ctx);
             }
             thread::sleep(Duration::from_secs(60));
+        }
+    });
+
+    // GPU telemetry thread: its own thread so `nvidia-smi` can never slow down game detection.
+    let gpu_ctx = ctx.clone();
+    thread::spawn(move || {
+        loop {
+            let info = gpu::probe_gpu();
+            {
+                let mut g = gpu_ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.gpu = info;
+            }
+            thread::sleep(Duration::from_secs(4));
         }
     });
 
@@ -569,6 +651,27 @@ fn last_error_line(logs: &VecDeque<String>) -> Option<&str> {
         })
         .or_else(|| logs.iter().rev().find(|line| useful(line)))
         .map(|s| s.trim())
+}
+
+fn read_linked_record(path: &std::path::Path) -> Option<(String, String)> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let user = val.get("user_id")?.as_str()?.to_string();
+    let wallet = val.get("wallet_address")?.as_str()?.to_string();
+    (!user.is_empty() && !wallet.is_empty()).then_some((user, wallet))
+}
+
+fn write_linked_record(path: &std::path::Path, user_id: &str, wallet_address: &str) {
+    let body = serde_json::json!({
+        "user_id": user_id,
+        "wallet_address": wallet_address,
+    });
+    if let Ok(text) = serde_json::to_string(&body) {
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
 }
 
 fn exit_error(prefix: &str, code: Option<i32>, suffix: &str, logs: &VecDeque<String>) -> String {

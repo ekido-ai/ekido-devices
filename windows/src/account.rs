@@ -185,7 +185,7 @@ impl Hub {
                     div()
                         .p(px(10.))
                         .rounded(px(10.))
-                        .bg(rgb(SURFACE_2))
+                        .bg(rgb(surface_color()))
                         .font_family("Consolas")
                         .text_size(px(12.))
                         .child(SharedString::from(secret)),
@@ -237,7 +237,7 @@ impl Hub {
                 div()
                     .p(px(8.))
                     .rounded(px(10.))
-                    .when(mine, |d| d.bg(rgb(ACCENT_SOFT)))
+                    .when(mine, |d| d.bg(rgb(accent_soft_color())))
                     .child(SharedString::from(heading))
                     .child(small(format!(
                         "Jobs: {} · answers a month: {} · people: {}",

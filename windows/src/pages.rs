@@ -53,6 +53,8 @@ pub struct Hub {
     link_box: Entity<TextInput>,
     team: Entity<TextInput>,
     link_sent: bool,
+    /// Email address that requested the most recent sign-in link (checked on callback like Android).
+    asked_email: Option<String>,
 
     message: Entity<TextInput>,
     turns: Vec<Turn>,
@@ -112,6 +114,7 @@ impl Hub {
             link_box,
             team,
             link_sent: false,
+            asked_email: None,
             message,
             turns: Vec::new(),
             conversation: None,
@@ -239,12 +242,64 @@ impl Hub {
             self.error = Some("Type your email address first.".into());
             return cx.notify();
         }
+        let sent_to = email.clone();
         self.run(
             "Sending…",
             cx,
             move |c| c.start_sign_in(&email),
-            |this, (), _| {
+            move |this, (), _| {
                 this.link_sent = true;
+                this.asked_email = Some(sent_to);
+            },
+        );
+    }
+
+    pub fn user_id(&self) -> Option<String> {
+        self.me.as_ref()?.user_id.clone()
+    }
+
+    pub fn user_email(&self) -> Option<String> {
+        self.me.as_ref()?.email.clone()
+    }
+
+    pub fn client(&self) -> Client {
+        self.client.clone()
+    }
+
+    pub fn sign_in_with_link(&mut self, raw: String, cx: &mut Context<Self>) {
+        if self.me.is_some() {
+            self.error =
+                Some("Sign out of the current account before opening a sign-in link.".into());
+            return cx.notify();
+        }
+        let Some(token) = platform::token_from(&raw) else {
+            self.error = Some("That sign-in link wasn't complete.".into());
+            return cx.notify();
+        };
+        let asked = self.asked_email.clone();
+        self.page = Page::Models;
+        self.run(
+            "Signing in…",
+            cx,
+            move |c| c.finish_sign_in(&token),
+            move |this, me, cx| {
+                if let Some(expected) = asked.as_deref()
+                    && !me
+                        .email
+                        .as_deref()
+                        .is_some_and(|got| got.eq_ignore_ascii_case(expected))
+                {
+                    let got = me.email.clone().unwrap_or_else(|| "another account".into());
+                    let client = this.client.clone();
+                    std::thread::spawn(move || client.sign_out());
+                    this.forget();
+                    this.error = Some(format!("This link is for {got}, not for {expected}."));
+                    return;
+                }
+                this.forget();
+                this.me = Some(me);
+                Self::clear(&this.link_box, cx);
+                this.load_page(cx);
             },
         );
     }
@@ -254,14 +309,27 @@ impl Hub {
             self.error = Some("Paste the whole link from the email.".into());
             return cx.notify();
         };
+        let asked = self.asked_email.clone();
         self.run(
             "Signing in…",
             cx,
             move |c| c.finish_sign_in(&token),
-            |this, me, cx| {
+            move |this, me, cx| {
+                if let Some(expected) = asked.as_deref()
+                    && !me
+                        .email
+                        .as_deref()
+                        .is_some_and(|got| got.eq_ignore_ascii_case(expected))
+                {
+                    let got = me.email.clone().unwrap_or_else(|| "another account".into());
+                    let client = this.client.clone();
+                    std::thread::spawn(move || client.sign_out());
+                    this.forget();
+                    this.error = Some(format!("This link is for {got}, not for {expected}."));
+                    return;
+                }
                 this.forget();
                 this.me = Some(me);
-                this.link_sent = false;
                 Self::clear(&this.link_box, cx);
                 this.load_page(cx);
             },
@@ -327,6 +395,7 @@ impl Hub {
         self.keep_original = false;
         self.watching = self.watching.wrapping_add(1);
         self.link_sent = false;
+        self.asked_email = None;
     }
 
     fn create_team(&mut self, cx: &mut Context<Self>) {
@@ -466,7 +535,11 @@ impl Hub {
             let mut bubble = div()
                 .p(px(10.))
                 .rounded(px(12.))
-                .bg(rgb(if turn.mine { ACCENT_SOFT } else { SURFACE_2 }))
+                .bg(rgb(if turn.mine {
+                    accent_soft_color()
+                } else {
+                    surface_color()
+                }))
                 .when(turn.mine, |d| d.ml(px(32.)))
                 .when(!turn.mine, |d| d.mr(px(32.)))
                 .child(SharedString::from(turn.text.clone()));
@@ -740,11 +813,21 @@ impl Hub {
 
     fn train(&self, cx: &mut Context<Self>) -> Div {
         let Some(recipe) = &self.recipe else {
-            let list = card()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(title("What should your model do?"));
+            let list = card().flex().flex_col().gap(px(8.)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(title("What should your model do?"))
+                    .child(
+                        link("open-assistant", "Ask the assistant").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.show(Page::Assistant, cx);
+                            },
+                        )),
+                    ),
+            );
             let mut grid = div().flex().flex_wrap().gap(px(8.));
             for (i, recipe) in self.recipes.iter().enumerate() {
                 let chosen = recipe.clone();
@@ -756,9 +839,9 @@ impl Hub {
                         .p(px(12.))
                         .rounded(px(12.))
                         .border_1()
-                        .border_color(rgb(LINE_STRONG))
+                        .border_color(rgb(border_color()))
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(SURFACE_2)))
+                        .hover(|s| s.bg(rgb(surface_color())))
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -888,7 +971,7 @@ impl Hub {
         let mut preview = div()
             .p(px(10.))
             .rounded(px(10.))
-            .bg(rgb(SURFACE_2))
+            .bg(rgb(surface_color()))
             .flex()
             .flex_col()
             .gap(px(4.))
@@ -1145,9 +1228,9 @@ impl Hub {
                     .p(px(12.))
                     .rounded(px(12.))
                     .border_1()
-                    .border_color(rgb(LINE_STRONG))
+                    .border_color(rgb(border_color()))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(SURFACE_2)))
+                    .hover(|s| s.bg(rgb(surface_color())))
                     .flex()
                     .justify_between()
                     .child(SharedString::from(
@@ -1238,7 +1321,7 @@ impl Hub {
                         div()
                             .p(px(10.))
                             .rounded(px(12.))
-                            .bg(rgb(SURFACE_2))
+                            .bg(rgb(surface_color()))
                             .child(SharedString::from(answer.clone())),
                     );
                 }

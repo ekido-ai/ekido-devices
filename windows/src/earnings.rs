@@ -1,7 +1,6 @@
-//! Fetches and caches test-money earnings from the coordinator's `/settlements` API.
-//! A public coordinator answers that only with its operator token, which this app must never hold, so
-//! there the app says it can't check instead of showing zero.
-//! Uses exact integer base-unit arithmetic (6 decimals for test USDC) — never floats.
+//! Earnings in rupees (paise) via the provider kit's `account.ps1 earnings` command.
+//! Never touches the wallet key directly. Falls back honestly when `account.ps1` isn't in the
+//! installed kit yet (treat missing script as "kit update needed", not an error).
 
 use std::fs;
 use std::path::Path;
@@ -9,38 +8,53 @@ use std::path::Path;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::config::coordinator_http_base;
 use crate::state::now_unix;
 
-const USDC_DECIMALS: u128 = 1_000_000;
-const MAX_PAGES: usize = 5;
-const PRIVATE_EARNINGS: &str = "This network doesn't let the app read earnings yet.";
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaidJob {
+    pub job_id: String,
+    pub earned_paise: u64,
+    pub at: Option<String>,
+    pub proof_status: Option<String>,
+    pub tx_hash: Option<String>,
+}
+
+impl PaidJob {
+    pub fn proof_url(&self) -> Option<String> {
+        let tx = self.tx_hash.as_deref()?;
+        let valid = tx.starts_with("0x")
+            && tx.len() == 66
+            && tx[2..].bytes().all(|b| b.is_ascii_hexdigit());
+        valid.then(|| format!("https://sepolia.basescan.org/tx/{tx}"))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EarningsSummary {
-    pub today_usdc: String,
-    pub total_usdc: String,
+    pub today_paise: Option<u64>,
+    pub total_paise: Option<u64>,
     pub settled_jobs: u32,
+    pub latest_proof_url: Option<String>,
     pub test_money: bool,
-    pub currency: String,
+    pub kit_update_needed: bool,
     pub last_checked: Option<u64>,
     pub error: Option<String>,
-    /// True when the `/settlements` page cap (1,000 rows) was reached, so `total_usdc` is partial.
     #[serde(default)]
-    pub partial: bool,
+    pub jobs: Vec<PaidJob>,
 }
 
 impl Default for EarningsSummary {
     fn default() -> Self {
         Self {
-            today_usdc: "0.0000".to_string(),
-            total_usdc: "0.0000".to_string(),
+            today_paise: None,
+            total_paise: None,
             settled_jobs: 0,
+            latest_proof_url: None,
             test_money: true,
-            currency: "test USDC".to_string(),
+            kit_update_needed: false,
             last_checked: None,
             error: None,
-            partial: false,
+            jobs: Vec::new(),
         }
     }
 }
@@ -64,142 +78,203 @@ impl EarningsSummary {
             }
         }
     }
+
+    pub fn today_label(&self) -> String {
+        self.today_paise
+            .map(format_rupees)
+            .unwrap_or_else(|| "₹—".to_string())
+    }
+
+    pub fn total_label(&self) -> String {
+        self.total_paise
+            .map(format_rupees)
+            .unwrap_or_else(|| "₹—".to_string())
+    }
 }
 
 #[derive(Debug, Deserialize)]
-struct SettlementRow {
+struct KitEarningsResponse {
+    #[serde(default)]
+    total_paise: Option<u64>,
+    #[serde(default)]
+    jobs: Vec<KitJobRow>,
+}
+
+#[derive(Debug, Deserialize)]
+struct KitJobRow {
     job_id: String,
-    created_at: Option<String>,
-    verdict: Option<VerdictRow>,
+    #[serde(default)]
+    earned_paise: u64,
+    #[serde(default)]
+    at: Option<String>,
+    #[serde(default)]
+    proof: Option<KitProof>,
 }
 
 #[derive(Debug, Deserialize)]
-struct VerdictRow {
+struct KitProof {
     #[serde(default)]
-    passed: bool,
+    status: Option<String>,
     #[serde(default)]
-    payees: Vec<String>,
-    #[serde(default)]
-    amounts: Vec<serde_json::Value>,
+    tx_hash: Option<String>,
 }
 
-/// Fetches settlements from the coordinator for the given public wallet address.
-pub fn fetch_earnings(
-    coordinator_ws: &str,
-    wallet_address: &str,
-) -> Result<EarningsSummary, String> {
-    let base = coordinator_http_base(coordinator_ws);
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(10))
-        .timeout_read(std::time::Duration::from_secs(15))
-        .build();
-
-    let mut all_rows = Vec::new();
-    let mut cursor: Option<String> = None;
-    let mut partial = false;
-
-    for page_idx in 0..MAX_PAGES {
-        let url = match &cursor {
-            Some(job_id) => format!("{base}/settlements?limit=200&before_job_id={job_id}"),
-            None => format!("{base}/settlements?limit=200"),
-        };
-        let resp = agent.get(&url).call().map_err(|e| match e {
-            ureq::Error::Status(401 | 403, _) => PRIVATE_EARNINGS.to_string(),
-            e => format!("Could not check earnings: {e}"),
-        })?;
-        let page: Vec<SettlementRow> = resp
-            .into_json()
-            .map_err(|e| format!("Could not read earnings response: {e}"))?;
-        if page.len() < 200 {
-            all_rows.extend(page);
-            break;
-        }
-        if page_idx + 1 == MAX_PAGES {
-            partial = true;
-        }
-        cursor = page.last().map(|r| r.job_id.clone());
-        all_rows.extend(page);
+/// Runs `account.ps1 earnings` inside the installed kit. Never reads `~/.ekido/provider.key`.
+pub fn fetch_via_kit(account_script: &Path, kit_dir: &Path) -> Result<EarningsSummary, String> {
+    if !account_script.is_file() {
+        return Ok(EarningsSummary {
+            kit_update_needed: true,
+            ..EarningsSummary::default()
+        });
     }
-
+    let output = run_account_ps1(
+        account_script,
+        kit_dir,
+        &["earnings".to_string()],
+        "Could not check earnings right now.",
+    )?;
     let today = Local::now().date_naive();
-    let mut summary = aggregate_settlements(&all_rows, wallet_address, today);
-    summary.partial = partial;
-    Ok(summary)
+    parse_account_earnings(&output, today)
 }
 
-fn aggregate_settlements(
-    rows: &[SettlementRow],
-    wallet_address: &str,
-    today: NaiveDate,
-) -> EarningsSummary {
-    let target = wallet_address.trim().to_ascii_lowercase();
-    let mut total_base: u128 = 0;
-    let mut today_base: u128 = 0;
-    let mut settled_jobs: u32 = 0;
+/// Runs `account.ps1 link --user-id <id>` and returns the signed JSON body for `POST /v1/me/devices`.
+/// Returns `Ok(None)` when the installed kit doesn't include `account.ps1` yet.
+pub fn sign_device_link(
+    account_script: &Path,
+    kit_dir: &Path,
+    user_id: &str,
+) -> Result<Option<serde_json::Value>, String> {
+    if !account_script.is_file() {
+        return Ok(None);
+    }
+    let out = run_account_ps1(
+        account_script,
+        kit_dir,
+        &[
+            "link".to_string(),
+            "--user-id".to_string(),
+            user_id.trim().to_string(),
+        ],
+        "Could not link this PC right now.",
+    )?;
+    let value: serde_json::Value = serde_json::from_str(out.trim())
+        .map_err(|_| "Could not read link signature.".to_string())?;
+    Ok(Some(value))
+}
 
-    for row in rows {
-        let Some(verdict) = &row.verdict else {
-            continue;
+fn run_account_ps1(
+    script: &Path,
+    kit_dir: &Path,
+    args: &[String],
+    safe_error: &'static str,
+) -> Result<String, String> {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+    let capture = Arc::clone(&lines);
+    let mut handle = crate::process::spawn_ps1(script, kit_dir, args, move |line| {
+        let mut g = capture.lock().unwrap_or_else(|e| e.into_inner());
+        if g.len() < 200 {
+            g.push(line.to_string());
+        }
+    })
+    .map_err(|_| safe_error.to_string())?;
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = handle.try_wait() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            handle.stop_tree();
+            return Err("Timed out while talking to the provider kit.".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    if !status.success() {
+        return Err(safe_error.to_string());
+    }
+    let line = lines
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .rev()
+        .map(|l| l.trim())
+        .find(|l| l.starts_with('{'))
+        .map(str::to_string)
+        .ok_or_else(|| "Could not read earnings response.".to_string())?;
+    Ok(line)
+}
+
+pub fn parse_account_earnings(
+    json_line: &str,
+    today: NaiveDate,
+) -> Result<EarningsSummary, String> {
+    let parsed: KitEarningsResponse = serde_json::from_str(json_line)
+        .map_err(|_| "Could not read earnings response.".to_string())?;
+
+    let mut today_paise: u64 = 0;
+    let mut all_dates_valid = true;
+    let mut jobs = Vec::with_capacity(parsed.jobs.len());
+    let mut latest_proof_url = None;
+
+    for row in parsed.jobs {
+        if let Some(is_today) = same_local_day(row.at.as_deref(), today) {
+            if is_today {
+                today_paise = today_paise.saturating_add(row.earned_paise);
+            }
+        } else {
+            all_dates_valid = false;
+        }
+        let proof_status = row.proof.as_ref().and_then(|p| p.status.clone());
+        let tx_hash = row.proof.as_ref().and_then(|p| p.tx_hash.clone());
+        let paid = PaidJob {
+            job_id: row.job_id,
+            earned_paise: row.earned_paise,
+            at: row.at,
+            proof_status,
+            tx_hash,
         };
-        if !verdict.passed {
-            continue;
+        if latest_proof_url.is_none() {
+            latest_proof_url = paid.proof_url();
         }
-        let mut job_earned: u128 = 0;
-        for (payee, raw_amount) in verdict.payees.iter().zip(verdict.amounts.iter()) {
-            if payee.eq_ignore_ascii_case(&target) {
-                job_earned = job_earned.saturating_add(parse_base_units(raw_amount));
-            }
-        }
-        if job_earned > 0 {
-            total_base = total_base.saturating_add(job_earned);
-            settled_jobs = settled_jobs.saturating_add(1);
-            if is_same_local_day(row.created_at.as_deref(), today) {
-                today_base = today_base.saturating_add(job_earned);
-            }
-        }
+        jobs.push(paid);
     }
 
-    EarningsSummary {
-        today_usdc: format_usdc(today_base),
-        total_usdc: format_usdc(total_base),
-        settled_jobs,
+    // Never invent a missing server total or overwrite a real 0 by summing partial job lists.
+    Ok(EarningsSummary {
+        today_paise: all_dates_valid.then_some(today_paise),
+        total_paise: parsed.total_paise,
+        settled_jobs: jobs.len() as u32,
+        latest_proof_url,
         test_money: true,
-        currency: "test USDC".to_string(),
+        kit_update_needed: false,
         last_checked: Some(now_unix()),
         error: None,
-        partial: false,
-    }
+        jobs,
+    })
 }
 
-fn parse_base_units(val: &serde_json::Value) -> u128 {
-    match val {
-        serde_json::Value::Number(n) => n.as_u64().map(u128::from).unwrap_or(0),
-        serde_json::Value::String(s) => s.trim().parse::<u128>().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-fn is_same_local_day(iso: Option<&str>, today: NaiveDate) -> bool {
-    let Some(s) = iso else {
-        return false;
-    };
+fn same_local_day(iso: Option<&str>, today: NaiveDate) -> Option<bool> {
+    let s = iso?;
     if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-        return dt.with_timezone(&Local).date_naive() == today;
+        return Some(dt.with_timezone(&Local).date_naive() == today);
     }
     if let Ok(naive) = NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f") {
-        return DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc)
-            .with_timezone(&Local)
-            .date_naive()
-            == today;
+        return Some(
+            DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc)
+                .with_timezone(&Local)
+                .date_naive()
+                == today,
+        );
     }
-    false
+    None
 }
 
-/// Formats 6-decimal USDC base units into a clean 4-decimal string (e.g. `2_500_000` -> `"2.5000"`).
-pub fn format_usdc(base: u128) -> String {
-    let whole = base / USDC_DECIMALS;
-    let frac = (base % USDC_DECIMALS) / 100; // 4 decimals
-    format!("{whole}.{frac:04}")
+/// Formats integer paise as rupees (e.g. `8910` -> `"₹89.10"`).
+pub fn format_rupees(paise: u64) -> String {
+    format!("₹{}.{:02}", paise / 100, paise % 100)
 }
 
 #[cfg(test)]
@@ -207,50 +282,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sums_only_passed_matching_wallet_payouts() {
-        let today = NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
-        let rows = vec![
-            SettlementRow {
-                job_id: "j1".into(),
-                created_at: Some("2026-12-29T10:00:00+00:00".into()),
-                verdict: Some(VerdictRow {
-                    passed: true,
-                    payees: vec!["0xAAA".into(), "0xBBB".into()],
-                    amounts: vec![serde_json::json!(2_500_000), serde_json::json!(1_000_000)],
-                }),
-            },
-            SettlementRow {
-                job_id: "j2".into(),
-                created_at: Some("2026-12-20T10:00:00+00:00".into()),
-                verdict: Some(VerdictRow {
-                    passed: true,
-                    payees: vec!["0xaaa".into()],
-                    amounts: vec![serde_json::json!("500000")],
-                }),
-            },
-            SettlementRow {
-                job_id: "j3".into(),
-                created_at: Some("2026-12-29T11:00:00+00:00".into()),
-                verdict: Some(VerdictRow {
-                    passed: false,
-                    payees: vec!["0xaaa".into()],
-                    amounts: vec![serde_json::json!(9_000_000)],
-                }),
-            },
-        ];
-
-        let summary = aggregate_settlements(&rows, "0xAaA", today);
-        assert_eq!(summary.total_usdc, "3.0000");
-        assert_eq!(summary.today_usdc, "2.5000");
+    fn parses_kit_earnings_in_rupees_and_validates_proof_url() {
+        let tx = format!("0x{}", "ab".repeat(32));
+        let raw = format!(
+            r#"{{"total_paise":10910,"jobs":[{{"job_id":"j1","earned_paise":8910,"at":"2026-12-30T10:00:00+00:00","proof":{{"status":"ANCHORED","tx_hash":"{tx}"}}}},{{"job_id":"j2","earned_paise":2000,"at":"2026-12-20T10:00:00+00:00","proof":{{"status":"WAITING","tx_hash":"not-a-hash"}}}}]}}"#
+        );
+        let today = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let summary = parse_account_earnings(&raw, today).expect("valid earnings JSON");
+        assert_eq!(summary.total_paise, Some(10910));
+        assert_eq!(summary.today_paise, Some(8910));
+        assert_eq!(summary.total_label(), "₹109.10");
+        assert_eq!(summary.today_label(), "₹89.10");
         assert_eq!(summary.settled_jobs, 2);
-        assert!(summary.test_money);
+        assert_eq!(
+            summary.latest_proof_url.as_deref(),
+            Some(format!("https://sepolia.basescan.org/tx/{tx}").as_str())
+        );
+        assert!(summary.jobs[1].proof_url().is_none());
     }
 
     #[test]
-    fn formats_base_units_without_rounding_drift() {
-        assert_eq!(format_usdc(0), "0.0000");
-        assert_eq!(format_usdc(1_234_500), "1.2345");
-        assert_eq!(format_usdc(12_000_000), "12.0000");
+    fn keeps_missing_or_zero_server_total_honest() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let missing = parse_account_earnings(
+            r#"{"jobs":[{"job_id":"j1","earned_paise":500,"at":"2026-12-30T10:00:00+00:00"}]}"#,
+            today,
+        )
+        .unwrap();
+        assert_eq!(missing.total_paise, None);
+        assert_eq!(missing.total_label(), "₹—");
+
+        let zero = parse_account_earnings(
+            r#"{"total_paise":0,"jobs":[{"job_id":"j1","earned_paise":500,"at":"2026-12-30T10:00:00+00:00"}]}"#,
+            today,
+        )
+        .unwrap();
+        assert_eq!(zero.total_paise, Some(0));
+        assert_eq!(zero.total_label(), "₹0.00");
+    }
+
+    #[test]
+    fn formats_rupees_exactly() {
+        assert_eq!(format_rupees(0), "₹0.00");
+        assert_eq!(format_rupees(212), "₹2.12");
+        assert_eq!(format_rupees(8910), "₹89.10");
     }
 
     #[test]
@@ -258,6 +333,7 @@ mod tests {
         let now_utc = Utc::now();
         let naive = now_utc.format("%Y-%m-%dT%H:%M:%S%.6f").to_string();
         let today_local = now_utc.with_timezone(&Local).date_naive();
-        assert!(is_same_local_day(Some(&naive), today_local));
+        assert_eq!(same_local_day(Some(&naive), today_local), Some(true));
+        assert_eq!(same_local_day(None, today_local), None);
     }
 }
