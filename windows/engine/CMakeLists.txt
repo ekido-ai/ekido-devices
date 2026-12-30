@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.22)
 project(ekido_windows_engine CXX C)
 
+# Match static CRT across llama.cpp, ggml, and ekido-engine so clean PCs need no VC++ redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 # Same pinned llama.cpp commit as android/engine/CMakeLists.txt.
 # For an offline copy: -DFETCHCONTENT_SOURCE_DIR_LLAMA=<folder>.
 include(FetchContent)
@@ -23,5 +26,4 @@ target_link_libraries(ekido-engine PRIVATE llama)
 set_target_properties(ekido-engine PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 if(MSVC)
   target_compile_options(ekido-engine PRIVATE /utf-8 /O2)
-  set_property(TARGET ekido-engine PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
