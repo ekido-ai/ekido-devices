@@ -18,7 +18,7 @@ class Models(context: Context) {
 
     /** The checked file, downloaded first if needed. A stopped download goes on where it was. [keepGoing] is asked while it runs. */
     fun get(model: Model, progress: (Int) -> Unit, keepGoing: () -> Boolean): File? {
-        require(model.sha256.matches(Regex("[0-9a-f]{64}"))) { "bad model name" }
+        if (!model.sha256.matches(Regex("[0-9a-f]{64}"))) throw IOException("bad model name")
         val file = File(folder, "${model.sha256}.gguf")
         if (file.exists()) return file
         // Only one model at a time: phones have little room.
