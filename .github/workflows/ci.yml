@@ -142,6 +142,18 @@ jobs:
           export ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)"
           bash android/build-native.sh
           bash android/get-font.sh
+      - name: Build the speed test for a phone's shell
+        run: |
+          cmake --build android/engine/build --target ekidobench
+          mkdir -p speed-test
+          cp android/engine/build/ekidobench speed-test/
+          "$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)"/toolchains/llvm/prebuilt/*/bin/llvm-strip speed-test/ekidobench
+          (cd speed-test && sha256sum ekidobench | tee ekidobench.sha256)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ekido-speed-test
+          path: speed-test/
+          retention-days: 30
       - name: Build and check the app
         working-directory: android
         run: |
@@ -197,11 +209,16 @@ jobs:
         run: |
           export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64
           cmake -S android/engine -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --target ekidoanswers neuron
+          cmake --build build --target ekidoanswers ekidobench neuron
       - name: Get the model
         run: |
           curl -fsSL --retry 3 -o model.gguf https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q8_0.gguf
           echo "ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e  model.gguf" | sha256sum -c
+      - name: The speed test finds a best setting, with the same answers
+        run: |
+          build/ekidobench sweep model.gguf | tee sweep.txt
+          grep -q "BEST HERE" sweep.txt
+          ! grep -qE "DIFFERENT|failed" sweep.txt
       - name: Compare the answers with llama.cpp's
         run: |
           python3 -m venv venv
