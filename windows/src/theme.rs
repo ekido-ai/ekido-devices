@@ -116,13 +116,17 @@ pub fn palette(working: bool, is_dark: bool) -> Palette {
     }
 }
 
-/// Loads Satoshi from `windows/assets/fonts/satoshi.ttf` or `%LOCALAPPDATA%\Ekido\fonts\satoshi.ttf`
-/// if present (fetched via `get-font.ps1` / `get-font.sh`, never committed). Returns the family name.
+/// Loads Satoshi beside the exe (`fonts/satoshi.ttf`), in `windows/assets/fonts/satoshi.ttf`, or
+/// `%LOCALAPPDATA%\Ekido\fonts\satoshi.ttf` (fetched via `get-font.ps1` / `get-font.sh`, never committed).
 pub fn load_font(cx: &mut App, data_dir: &Path) -> SharedString {
-    let candidates = [
-        Path::new("assets/fonts/satoshi.ttf").to_path_buf(),
-        data_dir.join("fonts").join("satoshi.ttf"),
-    ];
+    let mut candidates = Vec::with_capacity(3);
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("fonts").join("satoshi.ttf"));
+    }
+    candidates.push(Path::new("assets/fonts/satoshi.ttf").to_path_buf());
+    candidates.push(data_dir.join("fonts").join("satoshi.ttf"));
     for path in candidates {
         if let Ok(bytes) = std::fs::read(&path)
             && cx.text_system().add_fonts(vec![bytes.into()]).is_ok()

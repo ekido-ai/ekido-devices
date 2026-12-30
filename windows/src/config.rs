@@ -38,6 +38,8 @@ pub struct Settings {
     pub resume_delay_secs: u64,
     /// Public wallet address learned from `join.py` stdout (`0x...`, never the private key).
     pub wallet_address: Option<String>,
+    /// Persisted pause choice for bulk inference runs so restarts respect it.
+    pub bulk_paused: bool,
 }
 
 /// Generates a short unique default name without reading the PC hostname or user name.
@@ -67,6 +69,7 @@ impl Default for Settings {
             extra_games: Vec::new(),
             resume_delay_secs: DEFAULT_RESUME_DELAY_SECS,
             wallet_address: None,
+            bulk_paused: false,
         }
     }
 }

@@ -39,16 +39,18 @@ impl ProcessHandle {
 }
 
 #[cfg(windows)]
-struct JobObject {
+pub(crate) struct JobObject {
     handle: windows_sys::Win32::Foundation::HANDLE,
 }
 
 #[cfg(windows)]
 unsafe impl Send for JobObject {}
+#[cfg(windows)]
+unsafe impl Sync for JobObject {}
 
 #[cfg(windows)]
 impl JobObject {
-    fn new() -> Option<Self> {
+    pub(crate) fn new() -> Option<Self> {
         use windows_sys::Win32::System::JobObjects::{
             CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -75,7 +77,7 @@ impl JobObject {
         }
     }
 
-    fn assign(&self, child: &Child) -> bool {
+    pub(crate) fn assign(&self, child: &Child) -> bool {
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
         unsafe {
             let raw = child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
@@ -83,7 +85,7 @@ impl JobObject {
         }
     }
 
-    fn terminate(&self) {
+    pub(crate) fn terminate(&self) {
         use windows_sys::Win32::System::JobObjects::TerminateJobObject;
         unsafe {
             let _ = TerminateJobObject(self.handle, 1);
@@ -148,12 +150,14 @@ where
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
+    // Create the Job Object before starting PowerShell so no failure before job setup can orphan it.
+    #[cfg(windows)]
+    let job = JobObject::new().ok_or_else(|| "Could not create Windows Job Object.".to_string())?;
+
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Could not start {}: {e}", script.display()))?;
 
-    #[cfg(windows)]
-    let job = JobObject::new().ok_or_else(|| "Could not create Windows Job Object.".to_string())?;
     // Without the job, stopping would leave Python running on the GPU.
     #[cfg(windows)]
     if !job.assign(&child) {

@@ -70,7 +70,7 @@ struct Ekido {
     drawn_max: f32,
     feedback: Option<&'static str>,
     dark_mode: bool,
-    link_attempted_for: Option<String>,
+    link_dismissed_for: Option<String>,
 }
 
 pub fn run(ctx: AppContext) {
@@ -137,15 +137,8 @@ impl Ekido {
             if this.page.is_some() {
                 this.page = Some(hub.read(cx).page);
             }
-            if let Some(uid) = hub.read(cx).user_id()
-                && this.link_attempted_for.as_deref() != Some(uid.as_str())
-                && this.snap.kit_installed
-            {
-                this.link_attempted_for = Some(uid.clone());
-                let ctx = this.ctx.clone();
-                let client = hub.read(cx).client();
-                thread::spawn(move || ctx.link_device_once(&uid, &client));
-            }
+            let uid = hub.read(cx).user_id();
+            this.ctx.sync_linked_state(uid.as_deref());
             cx.notify();
         })
         .detach();
@@ -169,7 +162,7 @@ impl Ekido {
             drawn_max: 0.,
             feedback: None,
             dark_mode: theme::dark(),
-            link_attempted_for: None,
+            link_dismissed_for: None,
         };
         app.check_pending_link(cx);
         app
@@ -493,23 +486,22 @@ impl Ekido {
         let installing = snap.state == State::Installing;
         let error = self.shown_failure.clone().or_else(|| snap.error.clone());
 
-        // One focal figure on Earn: today's combined rupees (training + bulk, never "unknown").
-        let bulk = &snap.bulk;
-        let combined_today_paise = earn.today_paise.saturating_add(bulk.today_paise());
-        let has_any_earnings = earn.last_checked.is_some() || bulk.joined;
-        let hero_figure = if has_any_earnings {
-            crate::earnings::format_rupees(combined_today_paise)
-        } else if earn.kit_update_needed {
-            "₹—".to_string()
+        // Hero card shows training earnings ONLY (never summed with bulk).
+        let hero_figure = if earn.last_checked.is_some() {
+            earn.today_label()
         } else {
-            "₹0.00".to_string()
+            "₹—".to_string()
         };
-        let hero_caption = if has_any_earnings {
-            format!("{} {}", tr("Today"), tr("· Test money"))
+        let hero_caption = if earn.last_checked.is_some() {
+            if earn.today_paise.is_some() {
+                format!("{} {}", tr("Today"), tr("· Test money"))
+            } else {
+                tr("Couldn't check earnings")
+            }
         } else if earn.kit_update_needed {
             tr("Update kit for ₹ earnings")
         } else if snap.kit_installed {
-            tr("No payouts yet")
+            tr("Couldn't check earnings")
         } else {
             tr("Not set up yet")
         };
@@ -647,13 +639,17 @@ impl Ekido {
     }
 
     fn gpu_card(&self, p: Palette) -> Div {
+        let detected = match &self.snap.gpu {
+            crate::gpu::GpuStatus::Detected(g) => Some(g),
+            _ => None,
+        };
         let mut card = themed_card(p).flex().flex_col().gap(px(10.)).child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
                 .child(section_label(p, "GPU"))
-                .children(self.snap.gpu.as_ref().map(|g| {
+                .children(detected.map(|g| {
                     div()
                         .text_size(px(11.5))
                         .text_color(rgb(p.muted))
@@ -662,7 +658,7 @@ impl Ekido {
         );
 
         match &self.snap.gpu {
-            Some(g) => {
+            crate::gpu::GpuStatus::Detected(g) => {
                 let stat = |label: &'static str, value: String| {
                     div()
                         .flex_1()
@@ -710,12 +706,20 @@ impl Ekido {
                             ),
                     );
             }
-            None => {
+            crate::gpu::GpuStatus::NoNvidia => {
                 card = card.child(
                     div()
                         .text_size(px(12.5))
                         .text_color(rgb(p.muted))
                         .child(SharedString::from(tr("CPU mode · No NVIDIA GPU detected"))),
+                );
+            }
+            crate::gpu::GpuStatus::Unavailable => {
+                card = card.child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(p.muted))
+                        .child(SharedString::from(tr("GPU information unavailable"))),
                 );
             }
         }
@@ -868,13 +872,26 @@ impl Ekido {
                 })),
         );
 
-        if !bulk.joined {
+        if !bulk.joined || bulk.needs_reregister {
             card = card
                 .child(div().text_size(px(12.5)).text_color(rgb(p.muted)).child(
-                    SharedString::from(tr(
-                        "Join with an invite code to answer bulk rows when this PC isn't training.",
-                    )),
+                    SharedString::from(tr(if bulk.needs_reregister {
+                        "Saved bulk key could not be unlocked. Register again to get a new device ID."
+                    } else {
+                        "Join with an invite code to answer bulk rows when this PC isn't training."
+                    })),
                 ))
+                .when(bulk.needs_reregister, |c| {
+                    c.child(quiet_link(p, "bulk-reset", "Register again").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.background(|ctx| {
+                                ctx.reset_bulk_registration();
+                                Ok(())
+                            });
+                            cx.notify();
+                        }),
+                    ))
+                })
                 .child(
                     div()
                         .flex()
@@ -903,8 +920,16 @@ impl Ekido {
                         ),
                 );
         } else {
-            let total_label = crate::bulk::format_milli_paise(bulk.total_milli_paise);
-            let today_label = crate::bulk::format_milli_paise(bulk.today_milli_paise);
+            let today_label = bulk.today_label();
+            let total_label = bulk.total_label();
+            let pieces_text = bulk
+                .total_pieces
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "—".to_string());
+            let rows_text = bulk
+                .total_rows
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "—".to_string());
             card = card
                 .child(
                     div()
@@ -972,10 +997,8 @@ impl Ekido {
                         .text_size(px(11.5))
                         .text_color(rgb(p.muted))
                         .child(format!(
-                            "{} pieces · {} rows · {}",
-                            bulk.total_pieces,
-                            bulk.total_rows,
-                            tr("Training comes first")
+                            "{pieces_text} pieces · {rows_text} rows · {}",
+                            tr("Test money · Training comes first")
                         )),
                 );
         }
@@ -1039,9 +1062,12 @@ impl Ekido {
                                     .text_color(rgb(p.text))
                                     .child(SharedString::from(tr("Pause while gaming"))),
                             )
-                            .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(
-                                SharedString::from(tr("Frees your GPU when a game starts")),
-                            )),
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(p.muted))
+                                    .child(SharedString::from(tr("Pauses for recognised games"))),
+                            ),
                     )
                     .child(switch("game-toggle", game_on).on_click(cx.listener(
                         move |this, _, _, _| {
@@ -1212,8 +1238,75 @@ impl Ekido {
             })
     }
 
+    fn link_prompt_card(&self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let uid = self.hub.read(cx).user_id()?;
+        let need_kit_link = self.snap.kit_installed && !self.snap.device_linked;
+        let need_bulk_link = self.snap.bulk.joined && !self.snap.bulk_linked;
+        if (!need_kit_link && !need_bulk_link)
+            || self.link_dismissed_for.as_deref() == Some(uid.as_str())
+        {
+            return None;
+        }
+        let email = self
+            .hub
+            .read(cx)
+            .user_email()
+            .unwrap_or_else(|| "your account".into());
+        let uid_for_link = uid.clone();
+        let uid_for_skip = uid;
+        let client = self.hub.read(cx).client();
+        Some(
+            themed_card(p)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(p.text))
+                        .child(format!("Link this PC to {email}?")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(quiet_link(p, "link-skip", "Not now").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.link_dismissed_for = Some(uid_for_skip.clone());
+                                cx.notify();
+                            },
+                        )))
+                        .child(
+                            div()
+                                .id("link-confirm")
+                                .px(px(10.))
+                                .py(px(5.))
+                                .rounded(px(8.))
+                                .bg(rgb(p.btn_primary_bg))
+                                .text_color(rgb(p.btn_primary_fg))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .cursor_pointer()
+                                .child(SharedString::from(tr("Link PC")))
+                                .on_click(cx.listener(move |this, _, _, _| {
+                                    let uid = uid_for_link.clone();
+                                    let client = client.clone();
+                                    this.background(move |ctx| {
+                                        ctx.link_device_once(&uid, &client);
+                                        Ok(())
+                                    });
+                                })),
+                        ),
+                ),
+        )
+    }
+
     fn earn(&mut self, p: Palette, wide: bool, cx: &mut Context<Self>) -> Div {
+        let link_prompt = self.link_prompt_card(p, cx);
         let left = column()
+            .children(link_prompt)
             .child(self.hero_card(p, cx))
             .when(self.settings_open, |d| d.child(self.settings_card(p, cx)))
             .child(self.controls_card(p, cx));

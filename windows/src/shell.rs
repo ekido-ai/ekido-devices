@@ -66,21 +66,48 @@ pub fn claim_single_instance() -> Option<isize> {
     }
 }
 
-/// Saves an `ekido://` sign-in link for the main window to pick up (works whether closed or running).
+/// Saves an `ekido://login/verify?token=...` link sealed with DPAPI (never plaintext on disk).
 pub fn save_pending_link(data_dir: &Path, raw: &str) {
-    let trimmed = raw.trim();
-    if trimmed.starts_with("ekido://") && trimmed.contains("token=") && trimmed.len() <= 2048 {
-        let _ = std::fs::create_dir_all(data_dir);
-        let _ = std::fs::write(data_dir.join("pending-link"), trimmed);
+    let Some(clean) = validate_pending_link(raw) else {
+        return;
+    };
+    let Some(sealed) = crate::platform::dpapi::seal(clean.as_bytes()) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(data_dir);
+    let tmp = data_dir.join("pending-link.tmp");
+    let target = data_dir.join("pending-link");
+    if std::fs::write(&tmp, sealed).is_ok() {
+        let _ = std::fs::rename(&tmp, &target);
     }
 }
 
 pub fn take_pending_link(data_dir: &Path) -> Option<String> {
     let file = data_dir.join("pending-link");
-    let raw = std::fs::read_to_string(&file).ok()?;
+    let sealed = std::fs::read(&file).ok()?;
     let _ = std::fs::remove_file(&file);
+    let plain = crate::platform::dpapi::open(&sealed)?;
+    let text = String::from_utf8(plain).ok()?;
+    validate_pending_link(&text)
+}
+
+/// Validates exact `ekido://login/verify?token=<token>` format (no control/whitespace chars).
+pub fn validate_pending_link(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    (trimmed.starts_with("ekido://") && trimmed.contains("token=")).then(|| trimmed.to_string())
+    if trimmed.len() > 2048 || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let rest = trimmed.strip_prefix("ekido://login/verify?")?;
+    let mut found_token = None;
+    for part in rest.split('&') {
+        if let Some(val) = part.strip_prefix("token=") {
+            if val.is_empty() || val.len() > 512 {
+                return None;
+            }
+            found_token = Some(val);
+        }
+    }
+    found_token.map(|_| trimmed.to_string())
 }
 
 pub fn is_start_with_windows() -> bool {
@@ -334,8 +361,8 @@ fn show_menu(window: HWND) {
             thread::spawn(move || ctx.toggle());
         }
         MENU_QUIT => {
-            // Stop the work before leaving, so nothing is left running.
-            ctx.process.stop();
+            // Stop the kit, the bulk engine, and release any active bulk piece before leaving.
+            ctx.stop_for_quit();
             // SAFETY: removes the icon added above.
             unsafe { Shell_NotifyIconW(NIM_DELETE, &icon_data(window)) };
             std::process::exit(0);
