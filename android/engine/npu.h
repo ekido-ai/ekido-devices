@@ -12,6 +12,7 @@
 #include <android/NeuralNetworksTypes.h>
 #include <arm_neon.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <sched.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -264,7 +265,9 @@ class Npu {
         std::vector<char> data(size);
         if (f_.compilation_store(block.plan, data.data(), size) != 0) return;
         const std::string part = path + ".part";
-        if (std::FILE* file = std::fopen(part.c_str(), "wb")) {
+        // Only this app may read or write it.
+        const int saved = ::open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        if (std::FILE* file = saved < 0 ? nullptr : ::fdopen(saved, "wb")) {
             const bool ok = std::fwrite(data.data(), 1, size, file) == size;
             if (std::fclose(file) == 0 && ok) std::rename(part.c_str(), path.c_str());
         }
