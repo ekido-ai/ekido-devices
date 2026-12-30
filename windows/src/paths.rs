@@ -67,6 +67,14 @@ impl AppPaths {
         self.data_dir.join("device-linked")
     }
 
+    pub fn bulk_linked_file(&self) -> PathBuf {
+        self.data_dir.join("bulk-linked")
+    }
+
+    pub fn pending_result_file(&self) -> PathBuf {
+        self.data_dir.join("pending-result.bin")
+    }
+
     pub fn is_kit_installed(&self) -> bool {
         is_kit_installed_at(&self.kit_dir())
     }

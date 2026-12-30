@@ -286,7 +286,79 @@ Request parse_request(const std::string& line) {
     return req;
 }
 
-std::string escape_json(const std::string& s) {
+// Replaces invalid or truncated UTF-8 byte sequences with U+FFFD using maximal-subpart rules,
+// matching Rust's String::from_utf8_lossy and Kotlin's ByteArray.decodeToString().
+// Byte-level BPE models (like Qwen2.5 on Hindi) can stop mid-character at max_tokens.
+std::string sanitize_utf8(const std::string& input) {
+    auto is_cont = [](unsigned char b) { return (b & 0xC0) == 0x80; };
+    std::string out;
+    out.reserve(input.size());
+    size_t i = 0;
+    const size_t n = input.size();
+    while (i < n) {
+        unsigned char c = static_cast<unsigned char>(input[i]);
+        if (c <= 0x7F) {
+            out.push_back(static_cast<char>(c));
+            i += 1;
+        } else if (c >= 0xC2 && c <= 0xDF) {
+            if (i + 1 < n && is_cont(static_cast<unsigned char>(input[i + 1]))) {
+                out.append(input, i, 2);
+                i += 2;
+            } else {
+                out += "\xEF\xBF\xBD";
+                i += 1;
+            }
+        } else if (c >= 0xE0 && c <= 0xEF) {
+            unsigned char b1_min = (c == 0xE0) ? 0xA0 : 0x80;
+            unsigned char b1_max = (c == 0xED) ? 0x9F : 0xBF;
+            if (i + 1 < n) {
+                unsigned char b1 = static_cast<unsigned char>(input[i + 1]);
+                if (b1 >= b1_min && b1 <= b1_max) {
+                    if (i + 2 < n && is_cont(static_cast<unsigned char>(input[i + 2]))) {
+                        out.append(input, i, 3);
+                        i += 3;
+                    } else {
+                        out += "\xEF\xBF\xBD";
+                        i += 2;
+                    }
+                    continue;
+                }
+            }
+            out += "\xEF\xBF\xBD";
+            i += 1;
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            unsigned char b1_min = (c == 0xF0) ? 0x90 : 0x80;
+            unsigned char b1_max = (c == 0xF4) ? 0x8F : 0xBF;
+            if (i + 1 < n) {
+                unsigned char b1 = static_cast<unsigned char>(input[i + 1]);
+                if (b1 >= b1_min && b1 <= b1_max) {
+                    if (i + 2 < n && is_cont(static_cast<unsigned char>(input[i + 2]))) {
+                        if (i + 3 < n && is_cont(static_cast<unsigned char>(input[i + 3]))) {
+                            out.append(input, i, 4);
+                            i += 4;
+                        } else {
+                            out += "\xEF\xBF\xBD";
+                            i += 3;
+                        }
+                        continue;
+                    }
+                    out += "\xEF\xBF\xBD";
+                    i += 2;
+                    continue;
+                }
+            }
+            out += "\xEF\xBF\xBD";
+            i += 1;
+        } else {
+            out += "\xEF\xBF\xBD";
+            i += 1;
+        }
+    }
+    return out;
+}
+
+std::string escape_json(const std::string& raw) {
+    const std::string s = sanitize_utf8(raw);
     std::string out;
     out.reserve(s.size() + 8);
     for (unsigned char c : s) {
@@ -311,6 +383,9 @@ std::string escape_json(const std::string& s) {
     return out;
 }
 
+constexpr int32_t kMaxContext = 16384;
+constexpr int32_t kBatchSize = 512;
+
 void write_batch_add(llama_batch& batch, llama_token tok, llama_pos pos, bool logits) {
     int32_t i = batch.n_tokens++;
     batch.token[i] = tok;
@@ -320,10 +395,43 @@ void write_batch_add(llama_batch& batch, llama_token tok, llama_pos pos, bool lo
     batch.logits[i] = logits ? 1 : 0;
 }
 
+std::vector<llama_token> tokenize_row(const llama_vocab* vocab, const std::string& prompt) {
+    // Match android/engine/engine.cpp:249: parse_special = false so control words stay plain text.
+    const auto len = static_cast<int32_t>(prompt.size());
+    std::vector<llama_token> tokens(static_cast<size_t>(len) + 8);
+    int32_t n = llama_tokenize(
+        vocab,
+        prompt.data(),
+        len,
+        tokens.data(),
+        static_cast<int32_t>(tokens.size()),
+        true,
+        false
+    );
+    if (n < 0) {
+        tokens.resize(static_cast<size_t>(-n));
+        n = llama_tokenize(
+            vocab,
+            prompt.data(),
+            len,
+            tokens.data(),
+            -n,
+            true,
+            false
+        );
+    }
+    if (n <= 0) {
+        throw std::runtime_error("tokenization failed");
+    }
+    tokens.resize(static_cast<size_t>(n));
+    return tokens;
+}
+
 AnswerOutput answer_row(
     llama_context* ctx,
     const llama_vocab* vocab,
     const RowInput& row,
+    const std::vector<llama_token>& prompt_tokens,
     uint32_t max_tokens
 ) {
     AnswerOutput out;
@@ -332,50 +440,31 @@ AnswerOutput answer_row(
         return out;
     }
 
-    int32_t n_prompt = -llama_tokenize(
-        vocab,
-        row.prompt.c_str(),
-        static_cast<int32_t>(row.prompt.size()),
-        nullptr,
-        0,
-        true,
-        true
-    );
-    if (n_prompt <= 0) {
-        return out;
-    }
-    std::vector<llama_token> prompt_tokens(static_cast<size_t>(n_prompt));
-    if (llama_tokenize(
-            vocab,
-            row.prompt.c_str(),
-            static_cast<int32_t>(row.prompt.size()),
-            prompt_tokens.data(),
-            n_prompt,
-            true,
-            true
-        ) < 0) {
-        throw std::runtime_error("tokenization failed");
+    const int32_t n_prompt = static_cast<int32_t>(prompt_tokens.size());
+    const int32_t n_ctx = static_cast<int32_t>(llama_n_ctx(ctx));
+    const int32_t n_batch = static_cast<int32_t>(llama_n_batch(ctx));
+    if (n_prompt <= 0 || n_prompt + static_cast<int32_t>(max_tokens) > n_ctx) {
+        throw std::runtime_error("prompt exceeds context limit");
     }
 
     llama_memory_clear(llama_get_memory(ctx), true);
-    int32_t n_ctx = static_cast<int32_t>(llama_n_ctx(ctx));
-    if (n_prompt >= n_ctx) {
-        n_prompt = std::max(1, n_ctx - static_cast<int32_t>(max_tokens) - 1);
-        prompt_tokens.resize(static_cast<size_t>(n_prompt));
-    }
 
-    llama_batch batch = llama_batch_init(std::max(n_prompt, 1), 0, 1);
-    for (int32_t i = 0; i < n_prompt; i++) {
-        write_batch_add(batch, prompt_tokens[static_cast<size_t>(i)], i, i == n_prompt - 1);
-    }
-    if (llama_decode(ctx, batch) != 0) {
-        llama_batch_free(batch);
-        throw std::runtime_error("prompt decode failed");
+    llama_batch batch = llama_batch_init(std::max(1, n_batch), 0, 1);
+    for (int32_t offset = 0; offset < n_prompt; offset += n_batch) {
+        batch.n_tokens = 0;
+        const int32_t end = std::min(n_prompt, offset + n_batch);
+        for (int32_t i = offset; i < end; i++) {
+            write_batch_add(batch, prompt_tokens[static_cast<size_t>(i)], i, i == n_prompt - 1);
+        }
+        if (llama_decode(ctx, batch) != 0) {
+            llama_batch_free(batch);
+            throw std::runtime_error("prompt decode failed");
+        }
     }
 
     llama_sampler* sampler = llama_sampler_init_greedy();
     llama_pos pos = n_prompt;
-    for (uint32_t step = 0; step < max_tokens && pos < n_ctx; step++) {
+    for (uint32_t step = 0; step < max_tokens; step++) {
         llama_token next = llama_sampler_sample(sampler, ctx, -1);
         if (llama_vocab_is_eog(vocab, next)) {
             break;
@@ -384,12 +473,28 @@ AnswerOutput answer_row(
         int32_t n = llama_token_to_piece(vocab, next, piece, sizeof(piece), 0, false);
         if (n > 0) {
             out.text.append(piece, static_cast<size_t>(n));
+        } else if (n < 0) {
+            std::vector<char> big(static_cast<size_t>(-n));
+            int32_t n2 = llama_token_to_piece(vocab, next, big.data(), -n, 0, false);
+            if (n2 > 0) {
+                out.text.append(big.data(), static_cast<size_t>(n2));
+            }
         }
         out.tokens++;
+        if (out.tokens >= max_tokens) {
+            break;
+        }
+        if (pos >= n_ctx) {
+            llama_sampler_free(sampler);
+            llama_batch_free(batch);
+            throw std::runtime_error("generation exceeded context limit");
+        }
         batch.n_tokens = 0;
         write_batch_add(batch, next, pos++, true);
         if (llama_decode(ctx, batch) != 0) {
-            break;
+            llama_sampler_free(sampler);
+            llama_batch_free(batch);
+            throw std::runtime_error("token decode failed");
         }
     }
 
@@ -430,10 +535,35 @@ int main() {
         return 3;
     }
 
-    uint32_t threads = std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
+    const llama_vocab* vocab = llama_model_get_vocab(model);
+    std::vector<std::vector<llama_token>> tokenized;
+    tokenized.reserve(req.rows.size());
+    int32_t needed_ctx = 512;
+    try {
+        for (const auto& row : req.rows) {
+            auto toks = tokenize_row(vocab, row.prompt);
+            const int64_t row_need = static_cast<int64_t>(toks.size()) + static_cast<int64_t>(req.max_tokens);
+            if (row_need > kMaxContext) {
+                throw std::runtime_error("row does not fit in context limit");
+            }
+            if (row_need > needed_ctx) {
+                needed_ctx = static_cast<int32_t>(row_need);
+            }
+            tokenized.push_back(std::move(toks));
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "inference error: " << e.what() << "\n";
+        llama_model_free(model);
+        llama_backend_free();
+        return 4;
+    }
+
+    // Round context up to a multiple of 64, capped at kMaxContext (matches Android's 16,384 ceiling).
+    const int32_t ctx_size = std::min(kMaxContext, ((needed_ctx + 63) / 64) * 64);
+    const uint32_t threads = std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
     llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = 4096;
-    cparams.n_batch = 512;
+    cparams.n_ctx = static_cast<uint32_t>(ctx_size);
+    cparams.n_batch = static_cast<uint32_t>(std::min(ctx_size, kBatchSize));
     cparams.n_threads = static_cast<int32_t>(threads);
     cparams.n_threads_batch = static_cast<int32_t>(threads);
 
@@ -445,17 +575,18 @@ int main() {
         return 3;
     }
 
-    const llama_vocab* vocab = llama_model_get_vocab(model);
-    std::cout << "{\"answers\":[";
+    // Buffer the entire JSON response so an error mid-piece never emits truncated stdout.
+    std::ostringstream out_json;
+    out_json << "{\"answers\":[";
     try {
         for (size_t i = 0; i < req.rows.size(); i++) {
-            AnswerOutput ans = answer_row(ctx, vocab, req.rows[i], req.max_tokens);
+            AnswerOutput ans = answer_row(ctx, vocab, req.rows[i], tokenized[i], req.max_tokens);
             if (i > 0) {
-                std::cout << ",";
+                out_json << ",";
             }
-            std::cout << "{\"index\":" << ans.index
-                      << ",\"text\":\"" << escape_json(ans.text)
-                      << "\",\"tokens\":" << ans.tokens << "}";
+            out_json << "{\"index\":" << ans.index
+                     << ",\"text\":\"" << escape_json(ans.text)
+                     << "\",\"tokens\":" << ans.tokens << "}";
         }
     } catch (const std::exception& e) {
         std::cerr << "inference error: " << e.what() << "\n";
@@ -464,7 +595,8 @@ int main() {
         llama_backend_free();
         return 4;
     }
-    std::cout << "]}\n";
+    out_json << "]}\n";
+    std::cout << out_json.str();
     std::cout.flush();
 
     llama_free(ctx);

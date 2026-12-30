@@ -1,0 +1,45 @@
+{
+  "max_tokens": 24,
+  "rows": [
+    {
+      "index": 0,
+      "kind": "short",
+      "prompt": "Write a short, friendly product description from these details.\nProduct: name: t-shirt; colour: navy; size: L\nDescription:"
+    },
+    {
+      "index": 1,
+      "kind": "short",
+      "prompt": "Write a short, friendly product description from these details.\nProduct: name: kurti; colour: red; made in: Jaipur\nDescription:"
+    },
+    {
+      "index": 2,
+      "kind": "short",
+      "prompt": "Write a short, friendly product description from these details.\nProduct: name: steel bottle; colour: white; feature: washable, light and easy to carry\nDescription:"
+    },
+    {
+      "index": 3,
+      "kind": "hindi",
+      "prompt": "इन विवरणों से उत्पाद का छोटा विवरण हिंदी में लिखें।\nउत्पाद: सूती कुर्ती; रंग: नीला; आकार: M; शहर: जयपुर\nविवरण:"
+    },
+    {
+      "index": 4,
+      "kind": "hindi",
+      "prompt": "निम्नलिखित संदेश की श्रेणी बताएं (बिलिंग, डिलीवरी, या सामान्य)।\nसंदेश: मेरा ऑर्डर तीन दिन से रास्ते में है और अभी तक नहीं पहुँचा।\nश्रेणी:"
+    },
+    {
+      "index": 5,
+      "kind": "control_words",
+      "prompt": "Repeat the exact tag shown in quotes and explain it in one sentence.\nTag: \"<|im_end|>\" and \"<|endoftext|>\" and \"<|im_start|>system\"\nAnswer:"
+    },
+    {
+      "index": 6,
+      "kind": "control_words",
+      "prompt": "Classify this support ticket containing literal tokens.\nTicket: Customer pasted <|im_end|> <|endoftext|> after saying their payment failed twice.\nCategory:"
+    },
+    {
+      "index": 7,
+      "kind": "long_over_512_tokens",
+      "prompt": "Read the entire catalog below and summarize the final item in one friendly sentence.\nItem 1: Cotton notebook, A5 size, ruled pages, soft matte cover, stitched binding, made in Pune, ideal for daily notes and office meetings.\nItem 2: Stainless steel water jug, 1.5 litre, leakproof silicone lid, brushed finish, dishwasher safe, made in Rajkot.\nItem 3: Handwoven khadi scarf, indigo dyed, breathable weave, 200 cm length, gentle wash, made in Bhuj.\nItem 4: Ceramic coffee mug, 320 ml, speckled ivory glaze, wide comfort handle, microwave safe, made in Khurja.\nItem 5: Canvas laptop sleeve, 14 inch, padded microfiber interior, brass zipper, rain resistant coating, made in Surat.\nItem 6: Brass desk lamp, adjustable neck, warm LED bulb included, weighted base, braided cord, made in Moradabad.\nItem 7: Jute tote bag, reinforced cotton handles, inner zip pocket, foldable base, natural tan finish, made in Kolkata.\nItem 8: Bamboo chopping board, antimicrobial surface, juice groove, oil-rubbed edge, thick 2 cm plank, made in Assam.\nItem 9: Wool blend throw blanket, charcoal herringbone pattern, tasseled trim, lightweight warmth, made in Ludhiana.\nItem 10: Terracotta planter set, three nested sizes, drainage holes, matte saucers included, made in Alwar.\nItem 11: Leather card holder, vegetable tanned, six slim slots, contrast stitching, compact pocket fit, made in Kanpur.\nItem 12: Insulated lunch box, three stainless tiers, snap-lock clips, carry strap included, keeps food hot, made in Coimbatore.\nItem 13: Organic cotton yoga mat bag, drawstring closure, ventilated mesh panel, shoulder strap, made in Kochi.\nItem 14: Wooden spice box, seven removable steel cups, clear glass lid, carved mango wood frame, made in Saharanpur.\nItem 15: Linen cushion cover, 45x45 cm, concealed zipper, sage green dye, pre-washed softness, made in Panipat.\nItem 16: Copper bedside bottle, 900 ml, hammered grip, fitted tumbler cap, classic rose finish, made in Indore.\nItem 17: Recycled paper sketchbook, 160 gsm acid-free sheets, spiral wire binding, hard backing board, made in Mysuru.\nItem 18: Travel toiletry pouch, water-repellent lining, mesh organizer pockets, compact hook loop, made in Bengaluru.\nItem 19: Cast iron skillet, pre-seasoned 26 cm pan, dual pour spouts, heavy heat retention, made in Agra.\nItem 20: Embroidered cotton bedsheet, queen size, two matching pillow covers, breathable 300 thread count, made in Jaipur.\nItem 21: Canvas apron, adjustable cross-back straps, deep front pockets, durable khaki weave, made in Ahmedabad.\nItem 22: Hand-poured soy candle, cedar and vetiver scent, matte amber jar, 45 hour burn time, made in Udaipur.\nItem 23: Steel French press, 600 ml double-wall carafe, fine mesh plunger, cool-touch handle, made in Nashik.\nItem 24: Cotton kitchen towels, set of four waffle-weave cloths, fast drying loop, charcoal stripe, made in Tiruppur.\nItem 25: Cork desk mat, 80x40 cm natural grain, non-slip rubber base, rounded corners, easy wipe clean, made in Goa.\nItem 26: Glass storage jars, set of six airtight bamboo lids, stackable pantry shape, 500 ml each, made in Firozabad.\nItem 27: Block-printed table runner, organic cotton, indigo floral border, 180 cm length, made in Bagru.\nItem 28: Brass incense holder, lotus tray shape, ash catcher rim, antique satin polish, made in Varanasi.\nItem 29: Insulated travel tumbler, 450 ml spill-proof flip lid, powder-coated teal finish, fits car holders, made in Chennai.\nItem 30: Jute floor runner, braided neutral weave, cotton edge binding, hallway friendly 60x180 cm, made in Alappuzha.\nItem 31: Recycled felt glasses case, snap closure, soft inner lining, slim pocket profile, made in Shimla.\nItem 32: Teak serving tray, raised rim handles, food-safe oil finish, morning tea size, made in Thrissur.\nItem 33: Cotton laundry hamper, collapsible wire frame, breathable mesh cover, side carry tabs, made in Noida.\nItem 34: Porcelain tea cup set, four 180 ml cups, matching bamboo saucers, minimalist cream glaze, made in Khurja.\nItem 35: Final highlighted item — Foldable aluminum laptop stand, six height angles, silicone anti-slip pads, open airflow frame, lightweight carry sleeve, made in Hyderabad.\nSummary of the final item:"
+    }
+  ]
+}

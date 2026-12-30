@@ -1,11 +1,15 @@
 //! Install, start, pause and watch the provider kit. Nothing here draws anything.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use crate::bulk::{self, BulkClient, BulkSnapshot, DeviceMeta, EngineAbort, LeaseOutcome};
+use crate::bulk::{
+    self, ActiveEngine, BulkClient, BulkSnapshot, DeviceMeta, EngineAbort, LeaseDeadline,
+    LeaseOutcome, PendingResult, ReleaseOutcome, SubmitOutcome,
+};
 use crate::config::{
     Settings, clean_game_list, clean_provider_name, validate_coordinator_url, validate_price,
 };
@@ -18,6 +22,15 @@ use crate::state::{
 use crate::{earnings, games, gpu, kit, shell};
 
 #[derive(Clone)]
+struct ActiveBulkPiece {
+    device_id: String,
+    piece_id: String,
+    lease: u32,
+}
+
+type CachedBulkClient = (String, String, Arc<BulkClient>);
+
+#[derive(Clone)]
 pub struct AppContext {
     pub state: SharedState,
     pub paths: AppPaths,
@@ -25,6 +38,16 @@ pub struct AppContext {
     /// Held while starting or stopping the worker, so a Pause can't slip between a start's checks
     /// and its new process.
     switching: Arc<Mutex<()>>,
+    /// Reused bulk HTTP client so learned server clock offset persists across join, me, lease, etc.
+    bulk_client: Arc<Mutex<Option<CachedBulkClient>>>,
+    /// Live handle to the running bulk engine Job Object so Quit terminates it immediately.
+    active_engine: ActiveEngine,
+    /// Currently leased bulk piece (released on Quit).
+    active_piece: Arc<Mutex<Option<ActiveBulkPiece>>>,
+    /// Cached Windows metered-network check (refreshed off the hot loop).
+    unmetered: Arc<Mutex<Option<bool>>>,
+    /// Set on Quit so background loops stop leasing immediately.
+    quitting: Arc<AtomicBool>,
 }
 
 /// What the settings form holds, before it is checked.
@@ -49,22 +72,50 @@ impl AppContext {
         let earnings = EarningsSummary::load(&paths.earnings_cache);
         let kit_installed = paths.is_kit_installed();
         let start_with_windows = shell::is_start_with_windows();
-        let device_linked = paths.device_linked_file().is_file();
-        let engine_ready = bulk::find_engine_binary().is_some();
+        let device_linked = false; // Checked against the active signed-in account and provider wallet.
+        let bulk_linked = false; // Checked against the active signed-in account and bulk device id.
+        let engine_check = bulk::find_engine_binary();
+        let (engine_ready, engine_error) = match engine_check {
+            Ok(Some(_)) => (true, None),
+            Ok(None) => (false, None),
+            Err(err) => (false, Some(err)),
+        };
         let bulk = match DeviceMeta::load(&paths.data_dir) {
-            Some(meta) => BulkSnapshot {
-                joined: true,
-                device_id: Some(meta.device_id),
-                engine_ready,
-                status: if engine_ready {
-                    "Ready for bulk pieces".to_string()
+            Some(meta) => {
+                let key_ok = bulk::load_identity(&paths.data_dir).is_ok();
+                let (status, error, needs_reregister) = if !key_ok {
+                    (
+                        "Saved bulk key could not be unlocked".to_string(),
+                        Some(
+                            "Saved bulk key could not be unlocked. Register again to get a new device ID."
+                                .to_string(),
+                        ),
+                        true,
+                    )
+                } else if settings.bulk_paused {
+                    ("Paused by you".to_string(), engine_error, false)
+                } else if let Some(err) = engine_error {
+                    ("Bulk engine unavailable".to_string(), Some(err), false)
+                } else if engine_ready {
+                    ("Ready for bulk pieces".to_string(), None, false)
                 } else {
-                    "Bulk engine not installed".to_string()
-                },
-                ..BulkSnapshot::default()
-            },
+                    ("Bulk engine not installed".to_string(), None, false)
+                };
+                BulkSnapshot {
+                    joined: true,
+                    device_id: Some(meta.device_id),
+                    paused: settings.bulk_paused,
+                    engine_ready,
+                    needs_reregister,
+                    status,
+                    error,
+                    ..BulkSnapshot::default()
+                }
+            }
             None => BulkSnapshot {
+                paused: settings.bulk_paused,
                 engine_ready,
+                error: engine_error,
                 ..BulkSnapshot::default()
             },
         };
@@ -75,11 +126,17 @@ impl AppContext {
                 kit_installed,
                 start_with_windows,
                 device_linked,
+                bulk_linked,
                 bulk,
             ))),
             paths,
             process: ActiveProcess::default(),
             switching: Arc::default(),
+            bulk_client: Arc::default(),
+            active_engine: ActiveEngine::default(),
+            active_piece: Arc::default(),
+            unmetered: Arc::new(Mutex::new(None)),
+            quitting: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -153,37 +210,169 @@ impl AppContext {
         Ok(())
     }
 
-    /// Links this PC once to the signed-in account using `account.ps1 link --user-id <id>`.
-    /// Skips silently if already linked or if `account.ps1` isn't in the installed kit yet.
-    pub fn link_device_once(&self, user_id: &str, client: &crate::platform::Client) {
-        if self.paths.device_linked_file().is_file() || !self.paths.is_kit_installed() {
-            return;
-        }
-        let body = match earnings::sign_device_link(
-            &self.paths.account_script(),
-            &self.paths.kit_dir(),
-            user_id,
-        ) {
-            Ok(Some(body)) => body,
-            Ok(None) => return,
-            Err(err) => {
-                let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                g.push_log(&format!("Could not link PC: {err}"));
-                return;
-            }
+    /// Returns whether `user_id` and the current provider wallet are recorded as linked.
+    pub fn is_linked_for(&self, user_id: &str) -> bool {
+        let wallet = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+            .wallet_address
+            .clone();
+        let Some(wallet) = wallet else {
+            return false;
         };
-        match client.link_device(&body) {
-            Ok(()) => {
-                let _ = std::fs::write(self.paths.device_linked_file(), b"linked\n");
-                let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                g.device_linked = true;
-                g.push_log("Linked this PC to your Ekido account.");
-            }
-            Err(err) => {
-                let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                g.push_log(&format!("Could not link PC: {}", err.message));
+        read_linked_record(&self.paths.device_linked_file())
+            .is_some_and(|(u, w)| u == user_id && w.eq_ignore_ascii_case(&wallet))
+    }
+
+    /// Returns whether `user_id` and the current bulk device ID are recorded as linked.
+    pub fn is_bulk_linked_for(&self, user_id: &str) -> bool {
+        let Some(meta) = DeviceMeta::load(&self.paths.data_dir) else {
+            return false;
+        };
+        read_bulk_linked_record(&self.paths.bulk_linked_file())
+            .is_some_and(|(u, d)| u == user_id && d == meta.device_id)
+    }
+
+    pub fn sync_linked_state(&self, user_id: Option<&str>) {
+        let linked = user_id.is_some_and(|uid| self.is_linked_for(uid));
+        let bulk_linked = user_id.is_some_and(|uid| self.is_bulk_linked_for(uid));
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        g.device_linked = linked;
+        g.bulk_linked = bulk_linked;
+    }
+
+    /// Links this PC's training wallet and/or bulk device identity to the signed-in account.
+    /// Each identity signs `user_id` with its own key (matching `Platform.kt:59-62`).
+    pub fn link_device_once(&self, user_id: &str, client: &crate::platform::Client) {
+        if self.paths.is_kit_installed() && !self.is_linked_for(user_id) {
+            let wallet = self
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .settings
+                .wallet_address
+                .clone();
+            match earnings::sign_device_link(
+                &self.paths.account_script(),
+                &self.paths.kit_dir(),
+                user_id,
+            ) {
+                Ok(Some(body)) => match client.link_device(&body) {
+                    Ok(()) => {
+                        if let Some(wallet) = wallet {
+                            write_linked_record(&self.paths.device_linked_file(), user_id, &wallet);
+                        }
+                        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        g.device_linked = true;
+                        g.push_log("Linked this PC to your Ekido account.");
+                    }
+                    Err(err) => {
+                        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        g.push_log(&format!("Could not link PC: {}", err.message));
+                    }
+                },
+                Ok(None) => {}
+                Err(err) => {
+                    let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    g.push_log(&format!("Could not link PC: {err}"));
+                }
             }
         }
+
+        if let Some(meta) = DeviceMeta::load(&self.paths.data_dir)
+            && !self.is_bulk_linked_for(user_id)
+        {
+            let clock_offset = self
+                .cached_bulk_client(&meta)
+                .ok()
+                .map(|c| c.clock_offset_secs())
+                .unwrap_or(0);
+            match bulk::sign_account_link(&self.paths.data_dir, user_id, clock_offset) {
+                Ok(body) => match client.link_device(&body) {
+                    Ok(()) => {
+                        write_bulk_linked_record(
+                            &self.paths.bulk_linked_file(),
+                            user_id,
+                            &meta.device_id,
+                        );
+                        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        g.bulk_linked = true;
+                        g.push_log("Linked bulk device identity to your Ekido account.");
+                    }
+                    Err(err) => {
+                        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        g.push_log(&format!("Could not link bulk device: {}", err.message));
+                    }
+                },
+                Err(err) => {
+                    let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    g.push_log(&format!("Could not link bulk device: {err}"));
+                }
+            }
+        }
+    }
+
+    pub fn cached_bulk_client(&self, meta: &DeviceMeta) -> Result<Arc<BulkClient>, String> {
+        let mut slot = self.bulk_client.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((id, url, client)) = slot.as_ref()
+            && id == &meta.device_id
+            && url == &meta.server_url
+        {
+            return Ok(Arc::clone(client));
+        }
+        let identity = bulk::load_identity(&self.paths.data_dir)?;
+        let client = Arc::new(BulkClient::new(meta.server_url.clone(), identity)?);
+        *slot = Some((
+            meta.device_id.clone(),
+            meta.server_url.clone(),
+            Arc::clone(&client),
+        ));
+        Ok(client)
+    }
+
+    /// Terminates kit + bulk engine Job Objects and best-effort releases any held bulk piece.
+    pub fn stop_for_quit(&self) {
+        self.quitting.store(true, Ordering::Relaxed);
+        self.process.stop();
+        self.active_engine.terminate();
+        let active = self
+            .active_piece
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(piece) = active
+            && let Some(meta) = DeviceMeta::load(&self.paths.data_dir)
+            && meta.device_id == piece.device_id
+            && let Ok(client) = self.cached_bulk_client(&meta)
+        {
+            let _ = client.release_piece(
+                &piece.device_id,
+                &piece.piece_id,
+                piece.lease,
+                ekido_devices_core::messages::ReleaseReason::Paused,
+            );
+        }
+    }
+
+    pub fn reset_bulk_registration(&self) {
+        self.active_engine.terminate();
+        self.active_piece
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        *self.bulk_client.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        bulk::reset_registration(&self.paths.data_dir);
+        let engine_ready = matches!(bulk::find_engine_binary(), Ok(Some(_)));
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        g.bulk_linked = false;
+        g.bulk = BulkSnapshot {
+            paused: g.settings.bulk_paused,
+            engine_ready,
+            ..BulkSnapshot::default()
+        };
+        g.push_log("Cleared bulk registration. Enter an invite code to register again.");
     }
 
     pub fn refresh_earnings(&self) {
@@ -194,25 +383,38 @@ impl AppContext {
     }
 
     pub fn join_bulk(&self, invite: &str) -> Result<(), String> {
-        let gpu_name = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .gpu
-            .as_ref()
-            .map(|g| g.name.clone());
+        let gpu_name = match &self.state.lock().unwrap_or_else(|e| e.into_inner()).gpu {
+            gpu::GpuStatus::Detected(g) => Some(g.name.clone()),
+            _ => None,
+        };
         match bulk::join_device(&self.paths.data_dir, invite, gpu_name.as_deref()) {
-            Ok((_meta, me)) => {
-                let engine_ready = bulk::find_engine_binary().is_some();
+            Ok((meta, maybe_me, client)) => {
+                *self.bulk_client.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((meta.device_id.clone(), meta.server_url.clone(), client));
+                let engine_check = bulk::find_engine_binary();
+                let (engine_ready, engine_error) = match engine_check {
+                    Ok(Some(_)) => (true, None),
+                    Ok(None) => (false, None),
+                    Err(err) => (false, Some(err)),
+                };
                 let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                g.bulk.apply_me(&me);
+                g.settings.bulk_paused = false;
+                let _ = g.settings.save(&self.paths.settings_file);
+                g.bulk.joined = true;
+                g.bulk.device_id = Some(meta.device_id);
+                g.bulk.paused = false;
+                g.bulk.needs_reregister = false;
                 g.bulk.engine_ready = engine_ready;
-                g.bulk.error = None;
+                g.bulk.error = engine_error;
+                if let Some(me) = maybe_me {
+                    g.bulk.apply_me(&me);
+                }
                 g.bulk.status = if engine_ready {
                     "Ready for bulk pieces".to_string()
                 } else {
                     "Bulk engine not installed".to_string()
                 };
+                g.bulk_linked = false;
                 g.push_log("Joined bulk runs on Ekido.");
                 Ok(())
             }
@@ -227,14 +429,18 @@ impl AppContext {
     pub fn set_bulk_paused(&self, paused: bool) {
         let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
         g.bulk.paused = paused;
+        g.settings.bulk_paused = paused;
+        let _ = g.settings.save(&self.paths.settings_file);
         if paused {
             g.bulk.status = "Paused by you".to_string();
             g.push_log("Paused bulk runs.");
         } else {
-            g.bulk.status = if g.bulk.engine_ready {
-                "Waiting for a bulk piece".to_string()
-            } else {
+            g.bulk.status = if !g.bulk.engine_ready {
                 "Bulk engine not installed".to_string()
+            } else if g.state == State::Paused {
+                "Paused — press Start earning".to_string()
+            } else {
+                "Waiting for a bulk piece".to_string()
             };
             g.push_log("Resumed bulk runs.");
         }
@@ -244,11 +450,14 @@ impl AppContext {
         let Some(meta) = DeviceMeta::load(&self.paths.data_dir) else {
             return;
         };
-        let Ok(identity) = bulk::load_or_create_identity(&self.paths.data_dir) else {
-            return;
-        };
-        let Ok(client) = BulkClient::new(meta.server_url, identity) else {
-            return;
+        let client = match self.cached_bulk_client(&meta) {
+            Ok(c) => c,
+            Err(err) => {
+                let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.bulk.needs_reregister = true;
+                g.bulk.error = Some(err);
+                return;
+            }
         };
         let result = client.me(&meta.device_id);
         let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -593,6 +802,16 @@ pub fn spawn_supervisor(ctx: AppContext) {
         }
     });
 
+    // Network cost thread: refreshes metered-network status every 30s off the bulk hot loop.
+    let net_ctx = ctx.clone();
+    thread::spawn(move || {
+        loop {
+            let unmetered = bulk::probe_unmetered_network();
+            *net_ctx.unmetered.lock().unwrap_or_else(|e| e.into_inner()) = unmetered;
+            thread::sleep(Duration::from_secs(30));
+        }
+    });
+
     let bulk_ctx = ctx.clone();
     thread::spawn(move || bulk_loop(bulk_ctx));
 
@@ -606,27 +825,47 @@ pub fn spawn_supervisor(ctx: AppContext) {
     });
 }
 
-/// Checks priority rules for bulk runs: training > games > manual pause > GPU heat > battery.
+/// Checks priority rules for bulk runs: quitting > training > games > pause > GPU heat > power/network.
 fn bulk_block_reason(
     ctx: &AppContext,
 ) -> Option<(&'static str, ekido_devices_core::messages::ReleaseReason)> {
     use ekido_devices_core::messages::ReleaseReason;
 
-    let (bulk_paused, manual_paused, training_working, pause_for_games, extra_games, gpu_temp) = {
-        let g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
-        (
-            g.bulk.paused,
-            g.state == State::Paused && g.pause_reason == Some(PauseReason::Manual),
-            g.state == State::Working,
-            g.settings.pause_for_games,
-            g.settings.extra_games.clone(),
-            g.gpu.as_ref().map(|gpu| gpu.temp_c),
-        )
-    };
-    if bulk_paused || manual_paused {
+    if ctx.quitting.load(Ordering::Relaxed) {
         return Some(("Paused by you", ReleaseReason::Paused));
     }
-    if training_working || paths::has_live_run(&ctx.paths.workdir()) {
+
+    let (bulk_paused, app_state, pause_reason, pause_for_games, extra_games, gpu_temp) = {
+        let g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+        let temp = match &g.gpu {
+            gpu::GpuStatus::Detected(info) => Some(info.temp_c),
+            _ => None,
+        };
+        (
+            g.bulk.paused,
+            g.state,
+            g.pause_reason,
+            g.settings.pause_for_games,
+            g.settings.extra_games.clone(),
+            temp,
+        )
+    };
+    if bulk_paused {
+        return Some(("Paused by you", ReleaseReason::Paused));
+    }
+    if app_state == State::Paused {
+        return Some((
+            if pause_reason == Some(PauseReason::Manual) {
+                "Paused by you"
+            } else if pause_reason == Some(PauseReason::Gaming) {
+                "Paused — game running"
+            } else {
+                "Paused — press Start earning"
+            },
+            ReleaseReason::Paused,
+        ));
+    }
+    if app_state == State::Working || paths::has_live_run(&ctx.paths.workdir()) {
         return Some(("Paused — training comes first", ReleaseReason::Paused));
     }
     if pause_for_games && games::find_running_game(&extra_games).is_some() {
@@ -635,9 +874,9 @@ fn bulk_block_reason(
     if gpu_temp.is_some_and(|t| t >= bulk::GPU_TOO_WARM_C) {
         return Some(("Paused — GPU warm", ReleaseReason::Warm));
     }
-    let cond = bulk::current_condition();
-    if !cond.charging {
-        return Some(("Paused — unplugged", ReleaseReason::Unplugged));
+    let unmetered = *ctx.unmetered.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err((label, reason)) = bulk::current_condition(unmetered) {
+        return Some((label, reason));
     }
     None
 }
@@ -645,52 +884,141 @@ fn bulk_block_reason(
 fn bulk_loop(ctx: AppContext) {
     let mut backoff_secs: u64 = 0;
     let mut last_me_poll: u64 = 0;
-    let mut cached_client: Option<(String, String, BulkClient)> = None;
+
+    // Load any saved finished result waiting to be retried after a restart.
+    let mut pending: Option<PendingResult> =
+        bulk::load_pending_result(&ctx.paths.pending_result_file());
 
     loop {
+        if ctx.quitting.load(Ordering::Relaxed) {
+            return;
+        }
         let Some(meta) = DeviceMeta::load(&ctx.paths.data_dir) else {
             thread::sleep(Duration::from_secs(3));
             continue;
         };
-        let needs_rebuild = cached_client
-            .as_ref()
-            .is_none_or(|(id, url, _)| id != &meta.device_id || url != &meta.server_url);
-        if needs_rebuild {
-            let built = bulk::load_or_create_identity(&ctx.paths.data_dir)
-                .and_then(|id| BulkClient::new(meta.server_url.clone(), id));
-            match built {
-                Ok(client) => {
-                    cached_client = Some((meta.device_id.clone(), meta.server_url.clone(), client))
-                }
-                Err(err) => {
-                    let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
-                    g.bulk.error = Some(err);
-                    drop(g);
-                    thread::sleep(Duration::from_secs(10));
-                    continue;
+        let client = match ctx.cached_bulk_client(&meta) {
+            Ok(c) => c,
+            Err(err) => {
+                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.bulk.needs_reregister = true;
+                g.bulk.status = "Saved bulk key could not be unlocked".to_string();
+                g.bulk.error = Some(err);
+                drop(g);
+                thread::sleep(Duration::from_secs(10));
+                continue;
+            }
+        };
+
+        // Always try delivering a finished pending result first (within its deadline).
+        if let Some(ref p) = pending {
+            if p.device_id != meta.device_id || p.is_expired() {
+                bulk::clear_pending_result(&ctx.paths.pending_result_file());
+                pending = None;
+            } else {
+                let remaining = p.deadline().remaining();
+                if remaining.is_zero() {
+                    bulk::clear_pending_result(&ctx.paths.pending_result_file());
+                    pending = None;
+                } else {
+                    match client.submit_result(&p.device_id, &p.piece_id, &p.result) {
+                        SubmitOutcome::Accepted => {
+                            let label = p.label.clone();
+                            bulk::clear_pending_result(&ctx.paths.pending_result_file());
+                            pending = None;
+                            backoff_secs = 0;
+                            let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                            g.bulk.active_label = None;
+                            g.bulk.error = None;
+                            g.bulk.status = "Piece sent — checking earnings".to_string();
+                            g.push_log(&format!("Finished bulk piece: {label}"));
+                            drop(g);
+                            if let Ok(me) = client.me(&meta.device_id) {
+                                last_me_poll = now_unix();
+                                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                                g.bulk.apply_me(&me);
+                            }
+                            continue;
+                        }
+                        SubmitOutcome::Expired => {
+                            bulk::clear_pending_result(&ctx.paths.pending_result_file());
+                            pending = None;
+                            let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                            g.bulk.active_label = None;
+                            g.bulk.error = Some(
+                                "That piece's deadline passed before it could finish.".to_string(),
+                            );
+                            continue;
+                        }
+                        SubmitOutcome::Rejected(err) => {
+                            bulk::clear_pending_result(&ctx.paths.pending_result_file());
+                            pending = None;
+                            let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                            g.bulk.active_label = None;
+                            g.bulk.error = Some(err);
+                            continue;
+                        }
+                        SubmitOutcome::RetryAfter(wait) => {
+                            let sleep_for = wait.min(remaining.as_secs()).max(1);
+                            let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                            g.bulk.error = Some(
+                                "Too many requests — waiting before trying again.".to_string(),
+                            );
+                            drop(g);
+                            sleep_interruptible(&ctx, sleep_for);
+                            continue;
+                        }
+                        SubmitOutcome::Retryable(err) => {
+                            backoff_secs = bulk::next_backoff_secs(backoff_secs);
+                            let sleep_for = backoff_secs.min(remaining.as_secs()).max(1);
+                            let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                            g.bulk.error = Some(err);
+                            drop(g);
+                            sleep_interruptible(&ctx, sleep_for);
+                            continue;
+                        }
+                    }
                 }
             }
         }
-        let client = &cached_client.as_ref().expect("client just built").2;
 
         // Poll bulk earnings at most once a minute even if engine isn't installed yet.
         let now = now_unix();
         if now.saturating_sub(last_me_poll) >= 60 {
             last_me_poll = now;
-            if let Ok(me) = client.me(&meta.device_id) {
-                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
-                g.bulk.apply_me(&me);
+            match client.me(&meta.device_id) {
+                Ok(me) => {
+                    let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                    g.bulk.apply_me(&me);
+                }
+                Err(err) => {
+                    let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                    g.bulk.error = Some(err);
+                }
             }
         }
 
-        let Some(engine_bin) = bulk::find_engine_binary() else {
-            let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
-            g.bulk.engine_ready = false;
-            g.bulk.active_label = None;
-            g.bulk.status = "Bulk engine not installed".to_string();
-            drop(g);
-            thread::sleep(Duration::from_secs(5));
-            continue;
+        let engine_bin = match bulk::find_engine_binary() {
+            Ok(Some(path)) => path,
+            Ok(None) => {
+                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.bulk.engine_ready = false;
+                g.bulk.active_label = None;
+                g.bulk.status = "Bulk engine not installed".to_string();
+                drop(g);
+                thread::sleep(Duration::from_secs(5));
+                continue;
+            }
+            Err(err) => {
+                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.bulk.engine_ready = false;
+                g.bulk.active_label = None;
+                g.bulk.status = "Bulk engine unavailable".to_string();
+                g.bulk.error = Some(err);
+                drop(g);
+                thread::sleep(Duration::from_secs(10));
+                continue;
+            }
         };
 
         {
@@ -707,9 +1035,13 @@ fn bulk_loop(ctx: AppContext) {
             continue;
         }
 
-        let cond = bulk::current_condition();
+        let unmetered = *ctx.unmetered.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(cond) = bulk::current_condition(unmetered) else {
+            thread::sleep(Duration::from_secs(2));
+            continue;
+        };
         let models = bulk::list_cached_models(&ctx.paths.data_dir);
-        let piece = match client.lease(&meta.device_id, cond.clone(), models, Vec::new()) {
+        let piece = match client.lease(&meta.device_id, cond, models, Vec::new()) {
             Ok(LeaseOutcome::Piece(p)) => {
                 backoff_secs = 0;
                 p
@@ -725,6 +1057,10 @@ fn bulk_loop(ctx: AppContext) {
                 continue;
             }
             Ok(LeaseOutcome::RetryAfter(wait)) => {
+                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.bulk.active_label = None;
+                g.bulk.error = Some("Too many requests — waiting before trying again.".to_string());
+                drop(g);
                 sleep_interruptible(&ctx, wait);
                 continue;
             }
@@ -747,6 +1083,47 @@ fn bulk_loop(ctx: AppContext) {
             }
         };
 
+        // Single expiry clock from lease time covering download, hash check, inference, and send.
+        let deadline = LeaseDeadline::from_now(piece.deadline_seconds);
+        *ctx.active_piece.lock().unwrap_or_else(|e| e.into_inner()) = Some(ActiveBulkPiece {
+            device_id: meta.device_id.clone(),
+            piece_id: piece.piece_id.clone(),
+            lease: piece.lease,
+        });
+
+        let release_and_wait = |ctx: &AppContext,
+                                reason,
+                                msg: Option<String>,
+                                err: Option<String>,
+                                wait: u64| {
+            ctx.active_piece
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            let extra_wait =
+                match client.release_piece(&meta.device_id, &piece.piece_id, piece.lease, reason) {
+                    ReleaseOutcome::Done => 0,
+                    ReleaseOutcome::RetryAfter(s) => s,
+                    ReleaseOutcome::Failed(rel_err) => {
+                        let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                        g.push_log(&format!("Could not release piece: {rel_err}"));
+                        0
+                    }
+                };
+            {
+                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.bulk.active_label = None;
+                if let Some(m) = msg {
+                    g.bulk.status = m;
+                }
+                g.bulk.error = err;
+            }
+            let total_wait = wait.max(extra_wait);
+            if total_wait > 0 {
+                sleep_interruptible(ctx, total_wait);
+            }
+        };
+
         // Never leak customer text; only show the server's safe piece label.
         {
             let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -755,31 +1132,44 @@ fn bulk_loop(ctx: AppContext) {
             g.bulk.error = None;
         }
 
-        let model_path = match bulk::ensure_verified_model(&ctx.paths.data_dir, &piece.model) {
-            Ok(path) => path,
-            Err(err) => {
-                let _ = client.release_piece(
-                    &meta.device_id,
-                    &piece.piece_id,
-                    piece.lease,
-                    ekido_devices_core::messages::ReleaseReason::Error,
-                );
-                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
-                g.bulk.active_label = None;
-                g.bulk.error = Some(err);
-                g.bulk.status = "Model check failed — piece returned".to_string();
-                drop(g);
-                sleep_interruptible(&ctx, bulk::BACKOFF_MIN_SECS);
-                continue;
-            }
-        };
+        let model_path =
+            match bulk::ensure_verified_model(&ctx.paths.data_dir, &piece.model, &deadline, || {
+                bulk_block_reason(&ctx).map(|(_, reason)| reason)
+            }) {
+                Ok(path) => path,
+                Err(EngineAbort::Released(reason)) => {
+                    let msg = bulk_block_reason(&ctx)
+                        .map(|(m, _)| m)
+                        .unwrap_or("Paused — piece returned")
+                        .to_string();
+                    release_and_wait(&ctx, reason, Some(msg), None, 0);
+                    continue;
+                }
+                Err(EngineAbort::Failed(err)) => {
+                    release_and_wait(
+                        &ctx,
+                        ekido_devices_core::messages::ReleaseReason::Error,
+                        Some("Model check failed — piece returned".to_string()),
+                        Some(err),
+                        bulk::BACKOFF_MIN_SECS,
+                    );
+                    continue;
+                }
+            };
 
-        // Check priority rules once more before starting inference.
+        // Re-check priority rules and deadline before starting inference.
+        if deadline.is_expired() {
+            release_and_wait(
+                &ctx,
+                ekido_devices_core::messages::ReleaseReason::Error,
+                Some("Piece failed — returned to server".to_string()),
+                Some("Piece deadline reached.".to_string()),
+                0,
+            );
+            continue;
+        }
         if let Some((msg, reason)) = bulk_block_reason(&ctx) {
-            let _ = client.release_piece(&meta.device_id, &piece.piece_id, piece.lease, reason);
-            let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
-            g.bulk.active_label = None;
-            g.bulk.status = msg.to_string();
+            release_and_wait(&ctx, reason, Some(msg.to_string()), None, 0);
             continue;
         }
 
@@ -788,62 +1178,71 @@ fn bulk_loop(ctx: AppContext) {
             g.bulk.status = format!("Answering: {}", piece.label);
         }
 
-        let result = bulk::run_engine(&engine_bin, &model_path, &piece, || {
-            bulk_block_reason(&ctx).map(|(_, reason)| reason)
-        });
+        let result = bulk::run_engine(
+            &engine_bin,
+            &model_path,
+            &piece,
+            &deadline,
+            &ctx.active_engine,
+            || bulk_block_reason(&ctx).map(|(_, reason)| reason),
+        );
         match result {
             Ok((answers, milliseconds)) => {
-                let done_cond = bulk::current_condition();
+                ctx.active_piece
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
+                // Recheck deadline before sending (including after PC sleep/wake).
+                if deadline.is_expired() {
+                    let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                    g.bulk.active_label = None;
+                    g.bulk.error = Some("Piece deadline reached before sending.".to_string());
+                    continue;
+                }
+                let unmetered_now = *ctx.unmetered.lock().unwrap_or_else(|e| e.into_inner());
+                let done_cond = bulk::current_condition(unmetered_now).unwrap_or(
+                    ekido_devices_core::messages::Condition {
+                        charging: true,
+                        unmetered: true,
+                        battery_percent: None,
+                        battery_temp_dc: None,
+                    },
+                );
                 let body = ekido_devices_core::messages::PieceResult {
                     lease: piece.lease,
                     answers,
                     milliseconds,
                     condition: done_cond,
                 };
-                match client.submit_result(&meta.device_id, &piece.piece_id, &body) {
-                    Ok(()) => {
-                        let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
-                        g.bulk.active_label = None;
-                        g.bulk.error = None;
-                        g.bulk.status = "Piece sent — checking earnings".to_string();
-                        g.push_log(&format!("Finished bulk piece: {}", piece.label));
-                        drop(g);
-                        if let Ok(me) = client.me(&meta.device_id) {
-                            last_me_poll = now_unix();
-                            let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
-                            g.bulk.apply_me(&me);
-                        }
-                    }
-                    Err(err) => {
-                        let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
-                        g.bulk.active_label = None;
-                        g.bulk.error = Some(err);
-                    }
-                }
+                let saved = PendingResult {
+                    device_id: meta.device_id.clone(),
+                    piece_id: piece.piece_id.clone(),
+                    label: piece.label.clone(),
+                    result: body,
+                    expires_unix: deadline.expires_unix(),
+                };
+                let _ = bulk::save_pending_result(&ctx.paths.pending_result_file(), &saved);
+                pending = Some(saved);
             }
             Err(EngineAbort::Released(reason)) => {
-                let _ = client.release_piece(&meta.device_id, &piece.piece_id, piece.lease, reason);
                 let msg = bulk_block_reason(&ctx)
                     .map(|(m, _)| m)
-                    .unwrap_or("Paused — piece returned");
-                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
-                g.bulk.active_label = None;
-                g.bulk.status = msg.to_string();
-                g.push_log(&format!("Returned bulk piece ({msg})."));
+                    .unwrap_or("Paused — piece returned")
+                    .to_string();
+                {
+                    let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                    g.push_log(&format!("Returned bulk piece ({msg})."));
+                }
+                release_and_wait(&ctx, reason, Some(msg), None, 0);
             }
             Err(EngineAbort::Failed(err)) => {
-                let _ = client.release_piece(
-                    &meta.device_id,
-                    &piece.piece_id,
-                    piece.lease,
+                release_and_wait(
+                    &ctx,
                     ekido_devices_core::messages::ReleaseReason::Error,
+                    Some("Piece failed — returned to server".to_string()),
+                    Some(err),
+                    bulk::BACKOFF_MIN_SECS,
                 );
-                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
-                g.bulk.active_label = None;
-                g.bulk.error = Some(err);
-                g.bulk.status = "Piece failed — returned to server".to_string();
-                drop(g);
-                sleep_interruptible(&ctx, bulk::BACKOFF_MIN_SECS);
             }
         }
     }
@@ -963,6 +1362,48 @@ fn last_error_line(logs: &VecDeque<String>) -> Option<&str> {
         })
         .or_else(|| logs.iter().rev().find(|line| useful(line)))
         .map(|s| s.trim())
+}
+
+fn read_linked_record(path: &std::path::Path) -> Option<(String, String)> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let user = val.get("user_id")?.as_str()?.to_string();
+    let wallet = val.get("wallet_address")?.as_str()?.to_string();
+    (!user.is_empty() && !wallet.is_empty()).then_some((user, wallet))
+}
+
+fn read_bulk_linked_record(path: &std::path::Path) -> Option<(String, String)> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let user = val.get("user_id")?.as_str()?.to_string();
+    let device_id = val.get("device_id")?.as_str()?.to_string();
+    (!user.is_empty() && !device_id.is_empty()).then_some((user, device_id))
+}
+
+fn write_bulk_linked_record(path: &std::path::Path, user_id: &str, device_id: &str) {
+    let body = serde_json::json!({
+        "user_id": user_id,
+        "device_id": device_id,
+    });
+    if let Ok(text) = serde_json::to_string(&body) {
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+}
+
+fn write_linked_record(path: &std::path::Path, user_id: &str, wallet_address: &str) {
+    let body = serde_json::json!({
+        "user_id": user_id,
+        "wallet_address": wallet_address,
+    });
+    if let Ok(text) = serde_json::to_string(&body) {
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
 }
 
 fn exit_error(prefix: &str, code: Option<i32>, suffix: &str, logs: &VecDeque<String>) -> String {
