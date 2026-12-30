@@ -17,3 +17,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10" # bulk.rs uses it
 ureq = { version = "2", features = ["json"] }
+
+# The model file is hashed before every piece. Without this a debug build needs 20 s for that.
+[profile.dev.package."*"]
+opt-level = 3

@@ -8,7 +8,14 @@ pub mod dpapi {
     const SERVICE: &str = "xyz.ekido.mac.device-key";
 
     pub fn seal(secret: &[u8]) -> Option<Vec<u8>> {
-        let name = format!("{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_nanos());
+        let name = format!(
+            "{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .ok()?
+                .as_nanos()
+        );
         set_generic_password(SERVICE, &name, secret).ok()?;
         Some(name.into_bytes())
     }
