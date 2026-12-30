@@ -462,7 +462,14 @@ impl Ekido {
                     .flex()
                     .gap(px(18.))
                     .child(figure("Today", &earn.today_usdc))
-                    .child(figure("All time", &earn.total_usdc)),
+                    .child(figure(
+                        if earn.partial {
+                            "Last 1,000 payouts"
+                        } else {
+                            "All time"
+                        },
+                        &earn.total_usdc,
+                    )),
             )
             .child(
                 div()
@@ -504,7 +511,7 @@ impl Ekido {
                     div()
                         .text_size(px(12.))
                         .text_color(rgb(INK_2))
-                        .child(SharedString::from(tr("Frees your GPU when a game starts"))),
+                        .child(SharedString::from(tr("Pauses for recognised games"))),
                 ),
             )
             .child(

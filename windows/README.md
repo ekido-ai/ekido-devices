@@ -3,7 +3,7 @@
 A small app around the signed provider kit in [`ekido-workers/provider-kit`](https://github.com/ekido-ai/ekido-workers/tree/main/provider-kit).
 Someone with a gaming PC installs it, and the PC earns when nobody is using it. No terminal, no commands to copy.
 
-It is a native Windows app in Rust, drawn with [GPUI](https://gpui.rs): no web view. The first version is written but has not yet been shown training a job or installing on a clean PC, and it has no installer yet. Earnings show only on a coordinator that lets the app read `/settlements`; the live one does not. This page is what the first version must do.
+It is a native Windows app in Rust, drawn with [GPUI](https://gpui.rs): no web view. The first version is written and builds a per-user NSIS installer (`Ekido-Setup.exe`) in CI, though it has not yet been installed and tested on a clean PC or seen training a job end to end there. Earnings show only on a coordinator that lets the app read `/settlements`; the live one does not. This page is what the first version must do.
 
 ## First version
 

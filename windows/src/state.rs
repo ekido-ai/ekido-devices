@@ -167,25 +167,35 @@ fn hide_home(line: &str, home: &str) -> String {
     }
 }
 
-/// Strips 64-hex private key patterns so a secret can never appear in logs or the window.
+/// Strips known secret patterns so credentials can never appear in logs or the window.
 pub fn redact_secrets(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let bytes = input.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'0'
-            && i + 66 <= bytes.len()
-            && (bytes[i + 1] == b'x' || bytes[i + 1] == b'X')
-            && bytes[i + 2..i + 66].iter().all(|b| b.is_ascii_hexdigit())
-            && (i + 66 == bytes.len() || !bytes[i + 66].is_ascii_hexdigit())
-        {
-            out.push_str("[redacted-key]");
-            i += 66;
-            continue;
-        }
-        let ch = input[i..].chars().next().unwrap_or('\0');
-        out.push(ch);
-        i += ch.len_utf8();
+    use regex_lite::Regex;
+    use std::sync::OnceLock;
+
+    static PATTERNS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        vec![
+            (Regex::new(r"(?i)0x[0-9a-f]{64}\b").unwrap(), "[redacted-key]"),
+            (Regex::new(r"AGE-SECRET-KEY-[A-Z0-9]{20,}").unwrap(), "[redacted-key]"),
+            (Regex::new(r"(?i)Bearer\s+[A-Za-z0-9._~+/-]+=*").unwrap(), "Bearer [redacted]"),
+            (
+                Regex::new(r"\b(?:ek_live_|ek_test_|sk-|ghp_|gho_|github_pat_)[A-Za-z0-9_-]{8,}").unwrap(),
+                "[redacted-token]",
+            ),
+            (
+                Regex::new(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b").unwrap(),
+                "[redacted-token]",
+            ),
+            (
+                Regex::new(r"(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|token|cookie|authorization)\s*[:=]\s*[^\s,;]+").unwrap(),
+                "$1=[redacted]",
+            ),
+        ]
+    });
+
+    let mut out = input.to_string();
+    for (re, replacement) in patterns {
+        out = re.replace_all(&out, *replacement).into_owned();
     }
     out
 }
@@ -230,6 +240,24 @@ mod tests {
         assert_eq!(
             extract_wallet_address(&line).as_deref(),
             Some("0x1234567890abcdef1234567890abcdef1234abcd")
+        );
+    }
+
+    #[test]
+    fn redacts_tokens_bearer_and_age_keys() {
+        let line = "Authorization: Bearer abc.def.ghi token=supersecret ek_live_1234567890 AGE-SECRET-KEY-1ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let clean = redact_secrets(line);
+        assert!(!clean.contains("abc.def.ghi"));
+        assert!(!clean.contains("supersecret"));
+        assert!(!clean.contains("ek_live_1234567890"));
+        assert!(!clean.contains("AGE-SECRET-KEY-1"));
+        assert!(clean.contains("Authorization=[redacted]"));
+        assert!(clean.contains("token=[redacted]"));
+        assert!(clean.contains("[redacted-token]"));
+        assert!(clean.contains("[redacted-key]"));
+        assert_eq!(
+            redact_secrets("sent Bearer abc.def.ghi"),
+            "sent Bearer [redacted]"
         );
     }
 }

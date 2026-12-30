@@ -25,6 +25,9 @@ pub struct EarningsSummary {
     pub currency: String,
     pub last_checked: Option<u64>,
     pub error: Option<String>,
+    /// True when the `/settlements` page cap (1,000 rows) was reached, so `total_usdc` is partial.
+    #[serde(default)]
+    pub partial: bool,
 }
 
 impl Default for EarningsSummary {
@@ -37,6 +40,7 @@ impl Default for EarningsSummary {
             currency: "test USDC".to_string(),
             last_checked: None,
             error: None,
+            partial: false,
         }
     }
 }
@@ -92,8 +96,9 @@ pub fn fetch_earnings(
 
     let mut all_rows = Vec::new();
     let mut cursor: Option<String> = None;
+    let mut partial = false;
 
-    for _ in 0..MAX_PAGES {
+    for page_idx in 0..MAX_PAGES {
         let url = match &cursor {
             Some(job_id) => format!("{base}/settlements?limit=200&before_job_id={job_id}"),
             None => format!("{base}/settlements?limit=200"),
@@ -109,12 +114,17 @@ pub fn fetch_earnings(
             all_rows.extend(page);
             break;
         }
+        if page_idx + 1 == MAX_PAGES {
+            partial = true;
+        }
         cursor = page.last().map(|r| r.job_id.clone());
         all_rows.extend(page);
     }
 
     let today = Local::now().date_naive();
-    Ok(aggregate_settlements(&all_rows, wallet_address, today))
+    let mut summary = aggregate_settlements(&all_rows, wallet_address, today);
+    summary.partial = partial;
+    Ok(summary)
 }
 
 fn aggregate_settlements(
@@ -157,6 +167,7 @@ fn aggregate_settlements(
         currency: "test USDC".to_string(),
         last_checked: Some(now_unix()),
         error: None,
+        partial: false,
     }
 }
 
