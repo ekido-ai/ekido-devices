@@ -262,13 +262,19 @@ impl Hub {
             "Signing out…",
             cx,
             move |c| {
-                if let Some((org, id, ..)) = key {
-                    c.revoke_key(&org, &id);
-                }
+                let revoke_err = key.and_then(|(org, id, ..)| c.revoke_key(&org, &id).err());
                 c.sign_out();
-                Ok(())
+                Ok(revoke_err)
             },
-            |this, (), _| this.forget(),
+            |this, revoke_err, _| {
+                this.forget();
+                if let Some(err) = revoke_err {
+                    this.error = Some(format!(
+                        "Signed out, but the temporary key could not be revoked: {}",
+                        err.message
+                    ));
+                }
+            },
         );
     }
 

@@ -95,10 +95,7 @@ impl Hub {
         self.run(
             "Revoking…",
             cx,
-            move |c| {
-                c.revoke_key(&org, &key);
-                Ok(())
-            },
+            move |c| c.revoke_key(&org, &key),
             |this, (), cx| this.load_account(cx),
         );
     }

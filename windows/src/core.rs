@@ -1,5 +1,6 @@
 //! Install, start, pause and watch the provider kit. Nothing here draws anything.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -38,7 +39,12 @@ pub struct SettingsPatch {
 impl AppContext {
     pub fn load() -> Result<Self, String> {
         let paths = AppPaths::resolve()?;
+        let had_settings = paths.settings_file.is_file();
         let settings = Settings::load(&paths.settings_file);
+        if !had_settings {
+            // Save the generated unique name right away so later launches reuse the same identity.
+            let _ = settings.save(&paths.settings_file);
+        }
         let earnings = EarningsSummary::load(&paths.earnings_cache);
         let kit_installed = paths.is_kit_installed();
         Ok(Self {
@@ -241,14 +247,16 @@ pub fn start_install(ctx: AppContext) -> Result<Snapshot, String> {
                     g.error = None;
                     g.push_log("Setup complete.");
                 } else {
-                    set_error(
-                        &bg,
-                        &format!(
-                            "Setup did not finish (exit code {}). Check the activity log for details.",
-                            code.map(|c| c.to_string())
-                                .unwrap_or_else(|| "unknown".into())
-                        ),
-                    );
+                    let msg = {
+                        let g = bg.state.lock().unwrap_or_else(|e| e.into_inner());
+                        exit_error(
+                            "Setup did not finish",
+                            code,
+                            "Check the activity log for details.",
+                            &g.logs,
+                        )
+                    };
+                    set_error(&bg, &msg);
                 }
                 break;
             }
@@ -467,10 +475,11 @@ fn check_worker_exit(ctx: &AppContext) {
         if g.want_running && g.pause_reason != Some(PauseReason::Gaming) {
             g.state = State::Error;
             g.want_running = false;
-            g.error = Some(format!(
-                "The provider agent stopped (exit code {}). Press Retry to reconnect.",
-                code.map(|c| c.to_string())
-                    .unwrap_or_else(|| "unknown".into())
+            g.error = Some(exit_error(
+                "The provider agent stopped",
+                code,
+                "Press Retry to reconnect.",
+                &g.logs,
             ));
             g.detail = "Stopped unexpectedly".to_string();
         }
@@ -524,5 +533,77 @@ fn watch_games(ctx: &AppContext) {
         if !enabled || quiet_for >= delay {
             let _ = start_worker(ctx.clone(), true);
         }
+    }
+}
+
+/// Picks the last meaningful error line from the redacted log buffer so failures aren't just an exit code.
+fn last_error_line(logs: &VecDeque<String>) -> Option<&str> {
+    const MARKERS: &[&str] = &[
+        "error",
+        "refused",
+        "failed",
+        "exception",
+        "traceback",
+        "name_taken",
+        "couldn't",
+        "cannot",
+        "not found",
+        "throw",
+    ];
+    let useful = |line: &String| !line.trim().is_empty() && !line.starts_with("Error: ");
+    logs.iter()
+        .rev()
+        .filter(|line| useful(line))
+        .find(|line| {
+            let lower = line.to_ascii_lowercase();
+            MARKERS.iter().any(|m| lower.contains(m))
+        })
+        .or_else(|| logs.iter().rev().find(|line| useful(line)))
+        .map(String::as_str)
+}
+
+fn exit_error(prefix: &str, code: Option<i32>, suffix: &str, logs: &VecDeque<String>) -> String {
+    let code_text = code.map_or_else(|| "unknown".to_string(), |c| c.to_string());
+    match last_error_line(logs) {
+        Some(line) => format!("{prefix} (exit code {code_text}): {line} {suffix}"),
+        None => format!("{prefix} (exit code {code_text}). {suffix}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_error_prefers_last_error_line_over_trailing_noise() {
+        let mut logs = VecDeque::new();
+        logs.push_back(
+            "The coordinator refused to sign this provider up (409): NAME_TAKEN".to_string(),
+        );
+        logs.push_back("Closing.".to_string());
+        let msg = exit_error(
+            "The provider agent stopped",
+            Some(1),
+            "Press Retry to reconnect.",
+            &logs,
+        );
+        assert!(msg.contains("exit code 1"));
+        assert!(msg.contains("NAME_TAKEN"));
+        assert!(!msg.contains("Closing."));
+    }
+
+    #[test]
+    fn exit_error_falls_back_when_logs_are_empty() {
+        let logs = VecDeque::new();
+        let msg = exit_error(
+            "Setup did not finish",
+            Some(2),
+            "Check the activity log for details.",
+            &logs,
+        );
+        assert_eq!(
+            msg,
+            "Setup did not finish (exit code 2). Check the activity log for details."
+        );
     }
 }

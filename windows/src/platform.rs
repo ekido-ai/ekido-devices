@@ -479,10 +479,11 @@ impl Client {
         Ok((key.key_id, key.secret))
     }
 
-    pub fn revoke_key(&self, org: &str, key: &str) {
-        if let (Ok(org), Ok(key)) = (segment(org), segment(key)) {
-            let _ = self.send("DELETE", &format!("/orgs/{org}/api-keys/{key}"), None, 15);
-        }
+    pub fn revoke_key(&self, org: &str, key: &str) -> Result<()> {
+        let org = segment(org)?;
+        let key = segment(key)?;
+        self.send("DELETE", &format!("/orgs/{org}/api-keys/{key}"), None, 15)?;
+        Ok(())
     }
 
     pub fn predict(&self, model: &str, key: &str, prompt: &str) -> Result<String> {

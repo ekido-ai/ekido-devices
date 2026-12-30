@@ -1,9 +1,13 @@
 //! Fixed network defaults and editable local settings for Ekido for Windows.
 
+use std::collections::hash_map::RandomState;
 use std::fs;
+use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// Exact single line from `ekido-workers/provider-kit/allowed_signers`.
 /// Compiled into the binary so a compromised website can never swap both the kit and the key.
@@ -36,10 +40,27 @@ pub struct Settings {
     pub wallet_address: Option<String>,
 }
 
+/// Generates a short unique default name without reading the PC hostname or user name.
+pub fn default_provider_name() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut hasher = Sha256::new();
+    hasher.update(nanos.to_le_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    hasher.update(RandomState::new().build_hasher().finish().to_le_bytes());
+    let digest = hasher.finalize();
+    format!(
+        "Gaming PC {:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2]
+    )
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            provider_name: "My Gaming PC".to_string(),
+            provider_name: default_provider_name(),
             coordinator_url: DEFAULT_COORDINATOR_URL.to_string(),
             price_per_step: DEFAULT_PRICE_PER_STEP.to_string(),
             pause_for_games: true,
@@ -76,7 +97,7 @@ impl Settings {
     pub fn sanitize_in_place(&mut self) {
         self.provider_name = clean_provider_name(&self.provider_name);
         if self.provider_name.is_empty() {
-            self.provider_name = "My Gaming PC".to_string();
+            self.provider_name = default_provider_name();
         }
         if validate_coordinator_url(&self.coordinator_url).is_err() {
             self.coordinator_url = DEFAULT_COORDINATOR_URL.to_string();
@@ -207,5 +228,15 @@ mod tests {
             coordinator_http_base("wss://api.ekido.xyz/sepolia"),
             "https://api.ekido.xyz/sepolia"
         );
+    }
+
+    #[test]
+    fn default_name_is_unique_and_clean() {
+        let a = default_provider_name();
+        let b = default_provider_name();
+        assert!(a.starts_with("Gaming PC "));
+        assert_eq!(a.len(), "Gaming PC ".len() + 6);
+        assert_eq!(clean_provider_name(&a), a);
+        assert_ne!(a, b);
     }
 }

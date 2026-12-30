@@ -105,7 +105,7 @@ impl Ekido {
     fn new(ctx: AppContext, cx: &mut Context<Self>) -> Self {
         let mut field = |hint: &'static str| cx.new(|cx| TextInput::new(hint, cx));
         let form = Form {
-            name: field("My Gaming PC"),
+            name: field("Gaming PC"),
             price: field("0.002"),
             delay: field("15"),
             coordinator: field("wss://…"),
