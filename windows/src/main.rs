@@ -4,6 +4,7 @@
 //! Signing in, the assistant, training and models work in the app too.
 
 mod account;
+mod bulk;
 mod config;
 mod core;
 mod earnings;

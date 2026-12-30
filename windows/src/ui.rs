@@ -62,6 +62,7 @@ struct Ekido {
     settings_open: bool,
     advanced_open: bool,
     log_open: bool,
+    bulk_invite: Entity<TextInput>,
     failure: Arc<Mutex<Option<String>>>,
     shown_failure: Option<String>,
     scroll: ScrollHandle,
@@ -115,6 +116,7 @@ impl Ekido {
             delay: field("15"),
             coordinator: field("wss://…"),
         };
+        let bulk_invite = field("Invite code");
 
         cx.spawn(async move |this, cx| {
             loop {
@@ -159,6 +161,7 @@ impl Ekido {
             settings_open: false,
             advanced_open: false,
             log_open: false,
+            bulk_invite,
             failure: Arc::default(),
             shown_failure: None,
             scroll: ScrollHandle::new(),
@@ -490,15 +493,18 @@ impl Ekido {
         let installing = snap.state == State::Installing;
         let error = self.shown_failure.clone().or_else(|| snap.error.clone());
 
-        // One focal figure on Earn: today's rupees (never "unknown").
-        let hero_figure = if earn.last_checked.is_some() {
-            earn.today_label()
+        // One focal figure on Earn: today's combined rupees (training + bulk, never "unknown").
+        let bulk = &snap.bulk;
+        let combined_today_paise = earn.today_paise.saturating_add(bulk.today_paise());
+        let has_any_earnings = earn.last_checked.is_some() || bulk.joined;
+        let hero_figure = if has_any_earnings {
+            crate::earnings::format_rupees(combined_today_paise)
         } else if earn.kit_update_needed {
             "₹—".to_string()
         } else {
             "₹0.00".to_string()
         };
-        let hero_caption = if earn.last_checked.is_some() {
+        let hero_caption = if has_any_earnings {
             format!("{} {}", tr("Today"), tr("· Test money"))
         } else if earn.kit_update_needed {
             tr("Update kit for ₹ earnings")
@@ -840,6 +846,156 @@ impl Ekido {
             })
     }
 
+    fn bulk_card(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let bulk = &self.snap.bulk;
+        let mut card = themed_card(p).flex().flex_col().gap(px(10.)).child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(section_label(p, "Bulk runs"))
+                .children(bulk.joined.then(|| {
+                    let paused = bulk.paused;
+                    quiet_link(p, "bulk-toggle", if paused { "Resume" } else { "Pause" }).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.background(move |ctx| {
+                                ctx.set_bulk_paused(!paused);
+                                Ok(())
+                            });
+                            cx.notify();
+                        }),
+                    )
+                })),
+        );
+
+        if !bulk.joined {
+            card = card
+                .child(div().text_size(px(12.5)).text_color(rgb(p.muted)).child(
+                    SharedString::from(tr(
+                        "Join with an invite code to answer bulk rows when this PC isn't training.",
+                    )),
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(div().flex_1().min_w_0().child(self.bulk_invite.clone()))
+                        .child(
+                            div()
+                                .id("bulk-join")
+                                .px(px(14.))
+                                .py(px(8.))
+                                .rounded(px(10.))
+                                .bg(rgb(p.btn_primary_bg))
+                                .text_color(rgb(p.btn_primary_fg))
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .hover(|s| s.opacity(0.9))
+                                .child(SharedString::from(tr("Join")))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let code = this.bulk_invite.read(cx).text();
+                                    this.background(move |ctx| ctx.join_bulk(&code));
+                                    cx.notify();
+                                })),
+                        ),
+                );
+        } else {
+            let total_label = crate::bulk::format_milli_paise(bulk.total_milli_paise);
+            let today_label = crate::bulk::format_milli_paise(bulk.today_milli_paise);
+            card = card
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(if bulk.active_label.is_some() {
+                            p.text
+                        } else {
+                            p.muted
+                        }))
+                        .child(SharedString::from(tr(&bulk.status))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .p(px(10.))
+                                .rounded(px(10.))
+                                .bg(rgb(p.surface))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.muted))
+                                        .child(SharedString::from(tr("Today"))),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(18.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(p.text))
+                                        .child(today_label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .p(px(10.))
+                                .rounded(px(10.))
+                                .bg(rgb(p.surface))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.muted))
+                                        .child(SharedString::from(tr("All time"))),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(18.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(p.text))
+                                        .child(total_label),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(p.muted))
+                        .child(format!(
+                            "{} pieces · {} rows · {}",
+                            bulk.total_pieces,
+                            bulk.total_rows,
+                            tr("Training comes first")
+                        )),
+                );
+        }
+
+        if let Some(err) = bulk.error.clone() {
+            card = card.child(
+                div()
+                    .p(px(8.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(rgb(p.danger))
+                    .bg(rgb(p.danger_bg))
+                    .text_color(rgb(p.danger))
+                    .text_size(px(12.))
+                    .child(err),
+            );
+        }
+        card
+    }
+
     fn controls_card(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let game_on = self.snap.settings.pause_for_games;
         let startup_on = self.snap.start_with_windows;
@@ -1073,6 +1229,7 @@ impl Ekido {
                         .min_w_0()
                         .child(self.gpu_card(p))
                         .child(self.earnings_card(p, cx))
+                        .child(self.bulk_card(p, cx))
                         .child(self.activity_card(p, true, cx).flex_1()),
                 )
         } else {
@@ -1080,6 +1237,7 @@ impl Ekido {
                 .child(left)
                 .child(self.gpu_card(p))
                 .child(self.earnings_card(p, cx))
+                .child(self.bulk_card(p, cx))
                 .child(self.activity_card(p, false, cx))
         }
     }

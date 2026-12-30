@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use crate::bulk::{self, BulkClient, BulkSnapshot, DeviceMeta, EngineAbort, LeaseOutcome};
 use crate::config::{
     Settings, clean_game_list, clean_provider_name, validate_coordinator_url, validate_price,
 };
@@ -49,6 +50,24 @@ impl AppContext {
         let kit_installed = paths.is_kit_installed();
         let start_with_windows = shell::is_start_with_windows();
         let device_linked = paths.device_linked_file().is_file();
+        let engine_ready = bulk::find_engine_binary().is_some();
+        let bulk = match DeviceMeta::load(&paths.data_dir) {
+            Some(meta) => BulkSnapshot {
+                joined: true,
+                device_id: Some(meta.device_id),
+                engine_ready,
+                status: if engine_ready {
+                    "Ready for bulk pieces".to_string()
+                } else {
+                    "Bulk engine not installed".to_string()
+                },
+                ..BulkSnapshot::default()
+            },
+            None => BulkSnapshot {
+                engine_ready,
+                ..BulkSnapshot::default()
+            },
+        };
         Ok(Self {
             state: Arc::new(Mutex::new(InnerState::new(
                 settings,
@@ -56,6 +75,7 @@ impl AppContext {
                 kit_installed,
                 start_with_windows,
                 device_linked,
+                bulk,
             ))),
             paths,
             process: ActiveProcess::default(),
@@ -167,10 +187,78 @@ impl AppContext {
     }
 
     pub fn refresh_earnings(&self) {
-        if !self.paths.is_kit_installed() {
-            return;
+        if self.paths.is_kit_installed() {
+            update_earnings(self);
         }
-        update_earnings(self);
+        self.refresh_bulk();
+    }
+
+    pub fn join_bulk(&self, invite: &str) -> Result<(), String> {
+        let gpu_name = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .gpu
+            .as_ref()
+            .map(|g| g.name.clone());
+        match bulk::join_device(&self.paths.data_dir, invite, gpu_name.as_deref()) {
+            Ok((_meta, me)) => {
+                let engine_ready = bulk::find_engine_binary().is_some();
+                let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.bulk.apply_me(&me);
+                g.bulk.engine_ready = engine_ready;
+                g.bulk.error = None;
+                g.bulk.status = if engine_ready {
+                    "Ready for bulk pieces".to_string()
+                } else {
+                    "Bulk engine not installed".to_string()
+                };
+                g.push_log("Joined bulk runs on Ekido.");
+                Ok(())
+            }
+            Err(err) => {
+                let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.bulk.error = Some(err.clone());
+                Err(err)
+            }
+        }
+    }
+
+    pub fn set_bulk_paused(&self, paused: bool) {
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        g.bulk.paused = paused;
+        if paused {
+            g.bulk.status = "Paused by you".to_string();
+            g.push_log("Paused bulk runs.");
+        } else {
+            g.bulk.status = if g.bulk.engine_ready {
+                "Waiting for a bulk piece".to_string()
+            } else {
+                "Bulk engine not installed".to_string()
+            };
+            g.push_log("Resumed bulk runs.");
+        }
+    }
+
+    pub fn refresh_bulk(&self) {
+        let Some(meta) = DeviceMeta::load(&self.paths.data_dir) else {
+            return;
+        };
+        let Ok(identity) = bulk::load_or_create_identity(&self.paths.data_dir) else {
+            return;
+        };
+        let Ok(client) = BulkClient::new(meta.server_url, identity) else {
+            return;
+        };
+        let result = client.me(&meta.device_id);
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        match result {
+            Ok(me) => {
+                g.bulk.apply_me(&me);
+                g.bulk.error = None;
+            }
+            Err(err) => g.bulk.error = Some(err),
+        }
     }
 }
 
@@ -505,6 +593,9 @@ pub fn spawn_supervisor(ctx: AppContext) {
         }
     });
 
+    let bulk_ctx = ctx.clone();
+    thread::spawn(move || bulk_loop(bulk_ctx));
+
     thread::spawn(move || {
         loop {
             thread::sleep(Duration::from_secs(2));
@@ -513,6 +604,258 @@ pub fn spawn_supervisor(ctx: AppContext) {
             watch_games(&ctx);
         }
     });
+}
+
+/// Checks priority rules for bulk runs: training > games > manual pause > GPU heat > battery.
+fn bulk_block_reason(
+    ctx: &AppContext,
+) -> Option<(&'static str, ekido_devices_core::messages::ReleaseReason)> {
+    use ekido_devices_core::messages::ReleaseReason;
+
+    let (bulk_paused, manual_paused, training_working, pause_for_games, extra_games, gpu_temp) = {
+        let g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            g.bulk.paused,
+            g.state == State::Paused && g.pause_reason == Some(PauseReason::Manual),
+            g.state == State::Working,
+            g.settings.pause_for_games,
+            g.settings.extra_games.clone(),
+            g.gpu.as_ref().map(|gpu| gpu.temp_c),
+        )
+    };
+    if bulk_paused || manual_paused {
+        return Some(("Paused by you", ReleaseReason::Paused));
+    }
+    if training_working || paths::has_live_run(&ctx.paths.workdir()) {
+        return Some(("Paused — training comes first", ReleaseReason::Paused));
+    }
+    if pause_for_games && games::find_running_game(&extra_games).is_some() {
+        return Some(("Paused — game running", ReleaseReason::Paused));
+    }
+    if gpu_temp.is_some_and(|t| t >= bulk::GPU_TOO_WARM_C) {
+        return Some(("Paused — GPU warm", ReleaseReason::Warm));
+    }
+    let cond = bulk::current_condition();
+    if !cond.charging {
+        return Some(("Paused — unplugged", ReleaseReason::Unplugged));
+    }
+    None
+}
+
+fn bulk_loop(ctx: AppContext) {
+    let mut backoff_secs: u64 = 0;
+    let mut last_me_poll: u64 = 0;
+    let mut cached_client: Option<(String, String, BulkClient)> = None;
+
+    loop {
+        let Some(meta) = DeviceMeta::load(&ctx.paths.data_dir) else {
+            thread::sleep(Duration::from_secs(3));
+            continue;
+        };
+        let needs_rebuild = cached_client
+            .as_ref()
+            .is_none_or(|(id, url, _)| id != &meta.device_id || url != &meta.server_url);
+        if needs_rebuild {
+            let built = bulk::load_or_create_identity(&ctx.paths.data_dir)
+                .and_then(|id| BulkClient::new(meta.server_url.clone(), id));
+            match built {
+                Ok(client) => {
+                    cached_client = Some((meta.device_id.clone(), meta.server_url.clone(), client))
+                }
+                Err(err) => {
+                    let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                    g.bulk.error = Some(err);
+                    drop(g);
+                    thread::sleep(Duration::from_secs(10));
+                    continue;
+                }
+            }
+        }
+        let client = &cached_client.as_ref().expect("client just built").2;
+
+        // Poll bulk earnings at most once a minute even if engine isn't installed yet.
+        let now = now_unix();
+        if now.saturating_sub(last_me_poll) >= 60 {
+            last_me_poll = now;
+            if let Ok(me) = client.me(&meta.device_id) {
+                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.bulk.apply_me(&me);
+            }
+        }
+
+        let Some(engine_bin) = bulk::find_engine_binary() else {
+            let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+            g.bulk.engine_ready = false;
+            g.bulk.active_label = None;
+            g.bulk.status = "Bulk engine not installed".to_string();
+            drop(g);
+            thread::sleep(Duration::from_secs(5));
+            continue;
+        };
+
+        {
+            let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+            g.bulk.engine_ready = true;
+        }
+
+        if let Some((msg, _)) = bulk_block_reason(&ctx) {
+            let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+            g.bulk.active_label = None;
+            g.bulk.status = msg.to_string();
+            drop(g);
+            thread::sleep(Duration::from_secs(2));
+            continue;
+        }
+
+        let cond = bulk::current_condition();
+        let models = bulk::list_cached_models(&ctx.paths.data_dir);
+        let piece = match client.lease(&meta.device_id, cond.clone(), models, Vec::new()) {
+            Ok(LeaseOutcome::Piece(p)) => {
+                backoff_secs = 0;
+                p
+            }
+            Ok(LeaseOutcome::Empty) => {
+                backoff_secs = bulk::next_backoff_secs(backoff_secs);
+                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.bulk.active_label = None;
+                g.bulk.status = "Waiting for a bulk piece".to_string();
+                g.bulk.error = None;
+                drop(g);
+                sleep_interruptible(&ctx, backoff_secs);
+                continue;
+            }
+            Ok(LeaseOutcome::RetryAfter(wait)) => {
+                sleep_interruptible(&ctx, wait);
+                continue;
+            }
+            Ok(LeaseOutcome::NotAllowed(msg)) => {
+                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.bulk.active_label = None;
+                g.bulk.status = msg;
+                drop(g);
+                sleep_interruptible(&ctx, bulk::BACKOFF_MIN_SECS);
+                continue;
+            }
+            Err(err) => {
+                backoff_secs = bulk::next_backoff_secs(backoff_secs);
+                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.bulk.active_label = None;
+                g.bulk.error = Some(err);
+                drop(g);
+                sleep_interruptible(&ctx, backoff_secs);
+                continue;
+            }
+        };
+
+        // Never leak customer text; only show the server's safe piece label.
+        {
+            let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+            g.bulk.active_label = Some(piece.label.clone());
+            g.bulk.status = format!("Checking model for {}", piece.label);
+            g.bulk.error = None;
+        }
+
+        let model_path = match bulk::ensure_verified_model(&ctx.paths.data_dir, &piece.model) {
+            Ok(path) => path,
+            Err(err) => {
+                let _ = client.release_piece(
+                    &meta.device_id,
+                    &piece.piece_id,
+                    piece.lease,
+                    ekido_devices_core::messages::ReleaseReason::Error,
+                );
+                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.bulk.active_label = None;
+                g.bulk.error = Some(err);
+                g.bulk.status = "Model check failed — piece returned".to_string();
+                drop(g);
+                sleep_interruptible(&ctx, bulk::BACKOFF_MIN_SECS);
+                continue;
+            }
+        };
+
+        // Check priority rules once more before starting inference.
+        if let Some((msg, reason)) = bulk_block_reason(&ctx) {
+            let _ = client.release_piece(&meta.device_id, &piece.piece_id, piece.lease, reason);
+            let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+            g.bulk.active_label = None;
+            g.bulk.status = msg.to_string();
+            continue;
+        }
+
+        {
+            let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+            g.bulk.status = format!("Answering: {}", piece.label);
+        }
+
+        let result = bulk::run_engine(&engine_bin, &model_path, &piece, || {
+            bulk_block_reason(&ctx).map(|(_, reason)| reason)
+        });
+        match result {
+            Ok((answers, milliseconds)) => {
+                let done_cond = bulk::current_condition();
+                let body = ekido_devices_core::messages::PieceResult {
+                    lease: piece.lease,
+                    answers,
+                    milliseconds,
+                    condition: done_cond,
+                };
+                match client.submit_result(&meta.device_id, &piece.piece_id, &body) {
+                    Ok(()) => {
+                        let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                        g.bulk.active_label = None;
+                        g.bulk.error = None;
+                        g.bulk.status = "Piece sent — checking earnings".to_string();
+                        g.push_log(&format!("Finished bulk piece: {}", piece.label));
+                        drop(g);
+                        if let Ok(me) = client.me(&meta.device_id) {
+                            last_me_poll = now_unix();
+                            let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                            g.bulk.apply_me(&me);
+                        }
+                    }
+                    Err(err) => {
+                        let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                        g.bulk.active_label = None;
+                        g.bulk.error = Some(err);
+                    }
+                }
+            }
+            Err(EngineAbort::Released(reason)) => {
+                let _ = client.release_piece(&meta.device_id, &piece.piece_id, piece.lease, reason);
+                let msg = bulk_block_reason(&ctx)
+                    .map(|(m, _)| m)
+                    .unwrap_or("Paused — piece returned");
+                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.bulk.active_label = None;
+                g.bulk.status = msg.to_string();
+                g.push_log(&format!("Returned bulk piece ({msg})."));
+            }
+            Err(EngineAbort::Failed(err)) => {
+                let _ = client.release_piece(
+                    &meta.device_id,
+                    &piece.piece_id,
+                    piece.lease,
+                    ekido_devices_core::messages::ReleaseReason::Error,
+                );
+                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.bulk.active_label = None;
+                g.bulk.error = Some(err);
+                g.bulk.status = "Piece failed — returned to server".to_string();
+                drop(g);
+                sleep_interruptible(&ctx, bulk::BACKOFF_MIN_SECS);
+            }
+        }
+    }
+}
+
+fn sleep_interruptible(ctx: &AppContext, secs: u64) {
+    for _ in 0..secs {
+        if bulk_block_reason(ctx).is_some() {
+            return;
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
 }
 
 /// Reports a `join.ps1` that stopped without being asked to.

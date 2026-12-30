@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::bulk::BulkSnapshot;
 use crate::config::{self, MAX_LOG_LINES, Settings};
 use crate::earnings::EarningsSummary;
 use crate::gpu::GpuInfo;
@@ -45,6 +46,7 @@ pub struct Snapshot {
     pub gpu: Option<GpuInfo>,
     pub start_with_windows: bool,
     pub device_linked: bool,
+    pub bulk: BulkSnapshot,
 }
 
 /// Editable non-secret settings exposed to the window.
@@ -91,6 +93,7 @@ pub struct InnerState {
     pub gpu: Option<GpuInfo>,
     pub start_with_windows: bool,
     pub device_linked: bool,
+    pub bulk: BulkSnapshot,
 }
 
 impl InnerState {
@@ -100,6 +103,7 @@ impl InnerState {
         kit_installed: bool,
         start_with_windows: bool,
         device_linked: bool,
+        bulk: BulkSnapshot,
     ) -> Self {
         let (state, detail) = if kit_installed {
             (State::Paused, "Ready to start earning".to_string())
@@ -126,6 +130,7 @@ impl InnerState {
             gpu: None,
             start_with_windows,
             device_linked,
+            bulk,
         }
     }
 
@@ -164,6 +169,7 @@ impl InnerState {
             gpu: self.gpu.clone(),
             start_with_windows: self.start_with_windows,
             device_linked: self.device_linked,
+            bulk: self.bulk.clone(),
         }
     }
 }

@@ -114,6 +114,14 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Build bulk engine (llama.cpp)
+        run: |
+          cmake -S engine -B engine/build -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build engine/build --config Release --target ekido-engine
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path target\release | Out-Null
+          Copy-Item engine\build\Release\ekido-engine.exe target\release\ekido-engine.exe -Force
       - name: Build release exe and installer
         run: |
           cargo build --release --locked
@@ -133,6 +141,7 @@ jobs:
           if-no-files-found: error
           path: |
             windows/target/release/ekido-windows.exe
+            windows/target/release/ekido-engine.exe
             windows/target/release/Ekido-Setup.exe
 
   apple:
