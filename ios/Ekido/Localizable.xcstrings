@@ -1,0 +1,1048 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "%lld of %lld" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%2$lld में से %1$lld"
+          }
+        }
+      }
+    },
+    "A device" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "एक डिवाइस"
+          }
+        }
+      }
+    },
+    "Account" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अकाउंट"
+          }
+        }
+      }
+    },
+    "Ask your model" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अपने मॉडल से पूछें"
+          }
+        }
+      }
+    },
+    "Blocked" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ब्लॉक किया गया"
+          }
+        }
+      }
+    },
+    "Can you ask it?" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "क्या इससे पूछ सकते हैं?"
+          }
+        }
+      }
+    },
+    "Can't check now" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अभी जाँच नहीं हो सकी"
+          }
+        }
+      }
+    },
+    "Cancel" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "रद्द करें"
+          }
+        }
+      }
+    },
+    "Cancelled" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "रद्द"
+          }
+        }
+      }
+    },
+    "Checking" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "जाँच हो रही है"
+          }
+        }
+      }
+    },
+    "Checking…" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "देख रहे हैं…"
+          }
+        }
+      }
+    },
+    "Couldn't reach Ekido. Check your connection and try again." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekido से संपर्क नहीं हुआ। इंटरनेट देखकर फिर कोशिश करें।"
+          }
+        }
+      }
+    },
+    "Delete my account" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "मेरा अकाउंट मिटाएँ"
+          }
+        }
+      }
+    },
+    "Devices" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "डिवाइस"
+          }
+        }
+      }
+    },
+    "Ekido isn't available right now. Nothing of yours is lost. Try again in a minute." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekido अभी उपलब्ध नहीं है। आपका कुछ भी खोया नहीं है। एक मिनट बाद फिर कोशिश करें।"
+          }
+        }
+      }
+    },
+    "Enter the full address, like you@company.com." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "पूरा पता डालें, जैसे you@company.com।"
+          }
+        }
+      }
+    },
+    "error.BUSY" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The model is busy. Try again in a moment."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "मॉडल अभी व्यस्त है। थोड़ी देर में फिर कोशिश करें।"
+          }
+        }
+      }
+    },
+    "error.CODE_INVALID" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह कोड गलत है या इसका समय खत्म हो गया है। सबसे नया ईमेल देखें, या नया कोड माँगें।"
+          }
+        }
+      }
+    },
+    "error.CODE_LOCKED" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कई बार गलत कोड डाला गया। नया ईमेल माँगें, या इसी ईमेल का लिंक पेस्ट करें।"
+          }
+        }
+      }
+    },
+    "error.ENGINE_ERROR" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The model couldn't answer that. Try again."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "मॉडल इसका जवाब नहीं दे सका। फिर कोशिश करें।"
+          }
+        }
+      }
+    },
+    "error.FORBIDDEN" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह अकाउंट ऐसा नहीं कर सकता। देखें कि आप सही टीम में हैं।"
+          }
+        }
+      }
+    },
+    "error.INVALID_EMAIL" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह ईमेल पता सही नहीं लगता।"
+          }
+        }
+      }
+    },
+    "error.INVALID_KEY" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app's key for your team was revoked. Ask again, and it makes a new one."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आपकी टीम के लिए ऐप की कुंजी रद्द कर दी गई है। फिर से पूछें, ऐप नई कुंजी बना लेगा।"
+          }
+        }
+      }
+    },
+    "error.JOB_CHECK_UNAVAILABLE" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "हम देख नहीं सके कि आपकी टीम का कोई जॉब चल रहा है या नहीं। कुछ भी मिटाया नहीं गया; कुछ मिनट बाद फिर कोशिश करें।"
+          }
+        }
+      }
+    },
+    "error.JOB_RUNNING" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आपकी टीम का कोई जॉब या पैसे वाला ऑर्डर अभी चल रहा है। उसे रद्द करें या खत्म होने तक रुकें, फिर दोबारा कोशिश करें। कुछ भी मिटाया नहीं गया।"
+          }
+        }
+      }
+    },
+    "error.LINK_INVALID" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस साइन-इन लिंक का समय खत्म हो गया है या यह पहले ही इस्तेमाल हो चुका है। नया लिंक माँगें।"
+          }
+        }
+      }
+    },
+    "error.NOT_FOUND" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नहीं मिला। देखें कि आप उसी टीम में हैं जिसका यह है।"
+          }
+        }
+      }
+    },
+    "error.OWNER_OF_SHARED_TEAM" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आप ऐसी टीम के अकेले ओनर हैं जिसमें और लोग भी हैं। पहले किसी और को ओनर बनाएँ, या उन्हें हटाएँ।"
+          }
+        }
+      }
+    },
+    "error.RATE_LIMITED" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "बहुत बार कोशिश हुई। थोड़ा रुककर फिर करें।"
+          }
+        }
+      }
+    },
+    "error.SIGN_IN_REQUIRED" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आप साइन आउट हो गए हैं। फिर से साइन इन करें।"
+          }
+        }
+      }
+    },
+    "error.TOO_MANY_LINKS" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "एक घंटे में बहुत सारे साइन-इन ईमेल माँगे गए। थोड़ी देर बाद फिर कोशिश करें।"
+          }
+        }
+      }
+    },
+    "error.UNAVAILABLE" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekido can't answer that right now. Try again in a minute."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekido अभी इसका जवाब नहीं दे सकता। एक मिनट बाद फिर कोशिश करें।"
+          }
+        }
+      }
+    },
+    "error.USAGE_UNAVAILABLE" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekido can't answer that right now. Try again in a minute."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekido अभी इसका जवाब नहीं दे सकता। एक मिनट बाद फिर कोशिश करें।"
+          }
+        }
+      }
+    },
+    "Finding a device to train on." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ट्रेनिंग के लिए डिवाइस खोजा जा रहा है।"
+          }
+        }
+      }
+    },
+    "If the email shows only a link, copy it and come back." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अगर ईमेल में सिर्फ़ लिंक है, तो उसे कॉपी करके वापस आएँ।"
+          }
+        }
+      }
+    },
+    "In all" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कुल"
+          }
+        }
+      }
+    },
+    "It answered with nothing." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इसने कोई जवाब नहीं दिया।"
+          }
+        }
+      }
+    },
+    "It couldn't be finished, so you get everything back." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह पूरा नहीं हो सका, इसलिए पूरा पैसा वापस मिलता है।"
+          }
+        }
+      }
+    },
+    "It is being put on a server. This takes a few minutes." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह सर्वर पर रखा जा रहा है। कुछ मिनट लगते हैं।"
+          }
+        }
+      }
+    },
+    "It missed its quality bar, so you get everything back." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह क्वालिटी बार से चूक गया, इसलिए पूरा पैसा वापस मिलता है।"
+          }
+        }
+      }
+    },
+    "It passed its quality bar." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इसने क्वालिटी बार पास कर लिया।"
+          }
+        }
+      }
+    },
+    "Its answer" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इसका जवाब"
+          }
+        }
+      }
+    },
+    "Jobs" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "जॉब"
+          }
+        }
+      }
+    },
+    "Model" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "मॉडल"
+          }
+        }
+      }
+    },
+    "Models" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "मॉडल"
+          }
+        }
+      }
+    },
+    "My devices" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "मेरे डिवाइस"
+          }
+        }
+      }
+    },
+    "No devices yet. Open the Ekido app on your phone or computer and sign in there. It adds itself to your account, and what it earns shows here." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अभी कोई डिवाइस नहीं। अपने फ़ोन या कंप्यूटर पर Ekido ऐप खोलें और वहाँ साइन इन करें। वह खुद आपके अकाउंट से जुड़ जाएगा, और उसकी कमाई यहाँ दिखेगी।"
+          }
+        }
+      }
+    },
+    "No finished model yet." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अभी कोई तैयार मॉडल नहीं है।"
+          }
+        }
+      }
+    },
+    "No jobs yet. Train a model on ekido.xyz and follow it here." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अभी कोई जॉब नहीं है। ekido.xyz पर मॉडल ट्रेन करें, वह यहाँ दिखता रहेगा।"
+          }
+        }
+      }
+    },
+    "Not known now" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अभी पता नहीं"
+          }
+        }
+      }
+    },
+    "Nothing is running." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अभी कुछ नहीं चल रहा।"
+          }
+        }
+      }
+    },
+    "Offline" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ऑफ़लाइन"
+          }
+        }
+      }
+    },
+    "Online" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ऑनलाइन"
+          }
+        }
+      }
+    },
+    "Only an owner or admin of your team can ask it: that needs a key, and members can't make one." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इससे सिर्फ़ आपकी टीम के ओनर या एडमिन पूछ सकते हैं: इसके लिए कुंजी चाहिए, जो सदस्य नहीं बना सकते।"
+          }
+        }
+      }
+    },
+    "Ready" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "तैयार"
+          }
+        }
+      }
+    },
+    "Refunded" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "रिफ़ंड हुआ"
+          }
+        }
+      }
+    },
+    "Score" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "स्कोर"
+          }
+        }
+      }
+    },
+    "Score needed" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ज़रूरी स्कोर"
+          }
+        }
+      }
+    },
+    "Send a new email" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नया ईमेल भेजें"
+          }
+        }
+      }
+    },
+    "Send me the code" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "मुझे कोड भेजें"
+          }
+        }
+      }
+    },
+    "Separate checkers are testing it on examples it never saw." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अलग जाँचकर्ता इसे ऐसे उदाहरणों पर परख रहे हैं जो इसने नहीं देखे।"
+          }
+        }
+      }
+    },
+    "Sign in" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "साइन इन करें"
+          }
+        }
+      }
+    },
+    "Sign in to Ekido" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekido में साइन इन करें"
+          }
+        }
+      }
+    },
+    "Sign out" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "साइन आउट"
+          }
+        }
+      }
+    },
+    "Six digits" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "6 अंक"
+          }
+        }
+      }
+    },
+    "Something went wrong. Try again." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कुछ गड़बड़ हुई। फिर कोशिश करें।"
+          }
+        }
+      }
+    },
+    "Starting" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "शुरू हो रहा है"
+          }
+        }
+      }
+    },
+    "Steps" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "स्टेप"
+          }
+        }
+      }
+    },
+    "task.faq-bot-hinglish" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ग्राहकों के सवालों के जवाब (हिंग्लिश)"
+          }
+        }
+      }
+    },
+    "task.invoice-fields" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इनवॉइस पढ़ना"
+          }
+        }
+      }
+    },
+    "task.product-descriptions" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "प्रोडक्ट के विवरण लिखना"
+          }
+        }
+      }
+    },
+    "task.review-sentiment" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अच्छे-बुरे रिव्यू पहचानना"
+          }
+        }
+      }
+    },
+    "task.ticket-sorter-hinglish" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "सपोर्ट टिकट छाँटना (हिंग्लिश)"
+          }
+        }
+      }
+    },
+    "Team" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "टीम"
+          }
+        }
+      }
+    },
+    "Test money only." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अभी सिर्फ़ टेस्ट पैसा है।"
+          }
+        }
+      }
+    },
+    "Test money only. Some earnings couldn't be loaded, so these may be short." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अभी सिर्फ़ टेस्ट पैसा है। कुछ कमाई लोड नहीं हो सकी, इसलिए यह असल से कम हो सकती है।"
+          }
+        }
+      }
+    },
+    "The first question makes an API key for your team, named “Ekido iPhone app”. It can only ask your models, and you can revoke it on ekido.xyz." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "पहला सवाल आपकी टीम के लिए “Ekido iPhone app” नाम की एक API कुंजी बनाता है। यह सिर्फ़ आपके मॉडल से पूछ सकती है, और इसे ekido.xyz पर रद्द कर सकते हैं।"
+          }
+        }
+      }
+    },
+    "The server's answer couldn't be read. Update the app or try again." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "सर्वर का जवाब पढ़ा नहीं जा सका। ऐप अपडेट करें या फिर कोशिश करें।"
+          }
+        }
+      }
+    },
+    "This iPhone couldn't store that safely. Try again." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह iPhone इसे सुरक्षित तरीके से सेव नहीं कर सका। फिर कोशिश करें।"
+          }
+        }
+      }
+    },
+    "This is too long for the model. Make it shorter." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह मॉडल के लिए बहुत लंबा है। इसे छोटा करें।"
+          }
+        }
+      }
+    },
+    "This job was cancelled." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह जॉब रद्द कर दिया गया।"
+          }
+        }
+      }
+    },
+    "This link is for %@, not for %@." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह लिंक %1$@ के लिए है, %2$@ के लिए नहीं।"
+          }
+        }
+      }
+    },
+    "This model isn't on our server right now, so you can't ask it here." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह मॉडल अभी हमारे सर्वर पर नहीं चल रहा, इसलिए यहाँ इससे पूछा नहीं जा सकता।"
+          }
+        }
+      }
+    },
+    "This removes your account and signs you out everywhere. It can't be undone. Payment records are kept as long as the law asks." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इससे आपका अकाउंट हट जाता है और आप हर जगह से साइन आउट हो जाते हैं। इसे वापस नहीं लाया जा सकता। भुगतान के रिकॉर्ड कानून जितना कहे उतने समय रखे जाते हैं।"
+          }
+        }
+      }
+    },
+    "Today" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आज"
+          }
+        }
+      }
+    },
+    "Training" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ट्रेनिंग चल रही है"
+          }
+        }
+      }
+    },
+    "Training on your examples. You can close the app; the work goes on." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आपके उदाहरणों पर ट्रेनिंग चल रही है। ऐप बंद कर सकते हैं; काम चलता रहेगा।"
+          }
+        }
+      }
+    },
+    "Try it" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आज़माएँ"
+          }
+        }
+      }
+    },
+    "Type DELETE to go on" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आगे बढ़ने के लिए DELETE लिखें"
+          }
+        }
+      }
+    },
+    "Type the 6 digits, or paste the whole link from the email." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "6 अंक लिखें, या ईमेल का पूरा लिंक पेस्ट करें।"
+          }
+        }
+      }
+    },
+    "Use another email" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "दूसरा ईमेल डालें"
+          }
+        }
+      }
+    },
+    "Waiting for a device" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "डिवाइस का इंतज़ार है"
+          }
+        }
+      }
+    },
+    "Waiting for a device to join. Your money is safe: if nothing starts in time, it is refunded." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "डिवाइस जुड़ने का इंतज़ार है। आपका पैसा सुरक्षित है: समय पर शुरू नहीं हुआ तो वापस मिलेगा।"
+          }
+        }
+      }
+    },
+    "We sent six digits to %@" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "हमने %@ पर 6 अंक भेजे हैं"
+          }
+        }
+      }
+    },
+    "Working" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "काम चल रहा है"
+          }
+        }
+      }
+    },
+    "You aren't in a team yet. Create one in Settings on ekido.xyz." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आप अभी किसी टीम में नहीं हैं। ekido.xyz की सेटिंग्स में एक टीम बनाएँ।"
+          }
+        }
+      }
+    },
+    "you@company.com" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "you@company.com"
+          }
+        }
+      }
+    },
+    "Your email" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आपका ईमेल"
+          }
+        }
+      }
+    },
+    "Your text" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आपका टेक्स्ट"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

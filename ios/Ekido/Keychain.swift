@@ -15,14 +15,17 @@ enum Keychain {
         return String(data: data, encoding: .utf8)
     }
 
-    static func write(_ name: String, _ value: String?) {
-        SecItemDelete(query(name) as CFDictionary)
-        guard let value else { return }
-        var item = query(name)
-        item[kSecValueData as String] = Data(value.utf8)
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        SecItemAdd(item as CFDictionary, nil)
+    /// Puts the new value in the old one's place, so when it can't be saved the old one is still there.
+    static func write(_ name: String, _ value: String) throws {
+        let secret: [String: Any] = [kSecValueData as String: Data(value.utf8), kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        var status = SecItemUpdate(query(name) as CFDictionary, secret as CFDictionary)
+        if status == errSecItemNotFound { status = SecItemAdd(query(name).merging(secret) { $1 } as CFDictionary, nil) }
+        guard status == errSecSuccess else {
+            throw Trouble(status: 0, code: "KEYCHAIN_\(status)", message: String(localized: "This iPhone couldn't store that safely. Try again."))
+        }
     }
+
+    static func remove(_ name: String) { SecItemDelete(query(name) as CFDictionary) }
 
     static func forgetAll() {
         SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "xyz.ekido.app"] as CFDictionary)

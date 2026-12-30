@@ -15,13 +15,10 @@ struct SignIn: View {
                 Section {
                     if sent {
                         TextField("Six digits", text: $code)
-                            .keyboardType(.numberPad)
+                            .keyboardType(.asciiCapableNumberPad)
                             .textContentType(.oneTimeCode)
                             .font(.title.monospacedDigit())
-                            .onChange(of: code) {
-                                let digits = String(code.filter { $0.isASCII && $0.isNumber }.prefix(6))
-                                if digits != code { code = digits } else if digits.count == 6 { verify() }
-                            }
+                            .onChange(of: code) { if case .digits = SignInCode(code) { verify() } }
                     } else {
                         TextField("you@company.com", text: $email)
                             .keyboardType(.emailAddress)
@@ -38,7 +35,10 @@ struct SignIn: View {
                 Section {
                     if sent {
                         BigButton(title: "Sign in", busy: busy, action: verify)
-                        Button("Send again", action: send).disabled(busy)
+                        LabeledContent("If the email shows only a link, copy it and come back.") {
+                            PasteButton(payloadType: String.self) { copied in Task { code = copied.first ?? ""; verify() } }.disabled(busy)
+                        }
+                        Button("Send a new email", action: send).disabled(busy)
                         Button("Use another email") { sent = false; code = ""; problem = nil }.disabled(busy)
                     } else {
                         BigButton(title: "Send me the code", busy: busy, action: send)
@@ -51,7 +51,10 @@ struct SignIn: View {
 
     private func send() {
         email = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard email.wholeMatch(of: /[^@\s]{1,64}@[^@\s]{1,253}\.[^@\s]{2,}/) != nil else { problem = "That doesn't look like an email address."; return }
+        guard email.wholeMatch(of: /[^@\s]{1,64}@[^@\s]{1,253}\.[^@\s]{2,}/) != nil else {
+            problem = String(localized: "Enter the full address, like you@company.com.")
+            return
+        }
         run {
             try await account.platform.sendCode(to: email)
             sent = true
@@ -60,9 +63,12 @@ struct SignIn: View {
     }
 
     private func verify() {
-        guard code.count == 6 else { problem = "Type all six digits."; return }
+        guard let found = SignInCode(code) else {
+            problem = String(localized: "Type the 6 digits, or paste the whole link from the email.")
+            return
+        }
         run {
-            do { try await account.signIn(email: email, code: code) } catch {
+            do { try await account.signIn(email: email, code: found) } catch {
                 code = ""
                 throw error
             }

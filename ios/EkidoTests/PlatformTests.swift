@@ -35,6 +35,31 @@ final class PlatformTests: XCTestCase {
         XCTAssertEqual(modelPrompt(task: nil, value: " hello "), "hello")
     }
 
+    func testSixDigitsOrOurOwnLinkSignIn() {
+        let token = "Ab-_0123456789Ab-_0123456789"
+        XCTAssertEqual(SignInCode(" 123 456\n"), .digits("123456"))
+        XCTAssertEqual(SignInCode("https://ekido.xyz/login/verify?token=\(token)"), .link(token: token))
+        XCTAssertEqual(SignInCode("Sign in here: https://ekido.xyz/login/verify?token=\(token)\nIt works once."), .link(token: token))
+        for other in ["", "12345", "1234567", "१२३४५६", "https://ekido.xyz/login/verify?token=short", "https://ekido.xyz.evil.com/login/verify?token=\(token)",
+                      "http://ekido.xyz/login/verify?token=\(token)", "https://ekido.xyz/123456"] {
+            XCTAssertNil(SignInCode(other), other)
+        }
+    }
+
+    func testAPageInsteadOfAnAnswerIsATroubleThatMayPass() {
+        let down = Trouble.from(status: 502, body: Data("<html>Bad gateway</html>".utf8))
+        XCTAssertEqual(down.code, "HTTP_502")
+        XCTAssertTrue(down.mayPass)
+        XCTAssertFalse(Trouble.from(status: 404, body: Data()).mayPass)
+    }
+
+    func testTheServersOwnWordsAreInHindiToo() throws {
+        let hindi = try XCTUnwrap(Bundle.main.path(forResource: "hi", ofType: "lproj").flatMap(Bundle.init(path:)))
+        for key in ["Jobs", "Ask your model", "Delete my account", "error.CODE_INVALID", "error.JOB_RUNNING", "error.INVALID_KEY", "task.review-sentiment"] {
+            XCTAssertNotEqual(hindi.localizedString(forKey: key, value: "-", table: nil), "-", key)
+        }
+    }
+
     func testBothShapesOfARefusalAreRead() {
         let flat = Trouble.from(status: 429, body: Data(#"{"error":"RATE_LIMITED","detail":"Wait ten minutes."}"#.utf8))
         XCTAssertEqual(flat.code, "RATE_LIMITED")

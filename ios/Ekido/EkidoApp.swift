@@ -11,6 +11,7 @@ struct EkidoApp: App {
             }
             .environment(account)
             .tint(Color.saffronText)
+            .onAppear(perform: account.start)
         }
     }
 }
@@ -24,33 +25,42 @@ extension Color {
 
 /// The main button of a screen: saffron with ink on it, since white would be too weak to read.
 struct BigButton: View {
-    let title: String
+    let title: LocalizedStringKey
     let busy: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Group { if busy { ProgressView() } else { Text(title).fontWeight(.medium) } }
+            Text(title).fontWeight(.medium).opacity(busy ? 0 : 1)
+                .overlay { if busy { ProgressView() } }
                 .frame(maxWidth: .infinity, minHeight: 32)
         }
         .buttonStyle(.borderedProminent)
         .tint(Color.saffron)
         .foregroundStyle(Color.ink)
         .disabled(busy)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(busy ? Text("Working") : Text(verbatim: ""))
     }
 }
 
 /// Who is signed in.
 @MainActor @Observable
 final class Account {
-    let platform = Platform()
+    let platform: Platform
     private(set) var signedIn = false
     private(set) var person: Person?
     var teamId: String?
+    /// Questions that wait for their answer.
+    private var open: Set<Task<String, Error>> = []
 
     var team: Team? { person?.orgs.first { $0.id == teamId } ?? person?.orgs.first }
 
-    init() {
+    init(platform: Platform = Platform()) { self.platform = platform }
+
+    /// Not in `init`: iOS can prepare an app while the iPhone is locked, and the Keychain can't be read then.
+    func start() {
         // The Keychain outlives the app: someone who deleted it and installed it again starts signed out.
         if !UserDefaults.standard.bool(forKey: "installed") {
             Keychain.forgetAll()
@@ -60,12 +70,64 @@ final class Account {
     }
 
     func refresh() async throws {
-        do { person = try await platform.me() } catch { failed(error); throw error }
+        let session = platform.session
+        do {
+            let me = try await platform.me()
+            guard session == platform.session else { throw CancellationError() }
+            person = me
+        } catch { failed(error); throw error }
     }
 
-    func signIn(email: String, code: String) async throws {
-        person = try await platform.signIn(email: email, code: code)
+    /// With the digits sent to `email`, or with a link. A link for somebody else than the person who typed `email` here is refused.
+    func signIn(email: String, code: SignInCode) async throws {
+        let who = try await platform.signIn(email: email, code: code)
+        guard let theirs = who.email, theirs.caseInsensitiveCompare(email) == .orderedSame else {
+            signOut()
+            throw Trouble(status: 0, code: "OTHER_EMAIL", message: String(localized: "This link is for \(who.email ?? "?"), not for \(email)."))
+        }
+        person = who
         signedIn = true
+    }
+
+    /// Asks a finished model, with a key that can do only that. The key is made once for the team and kept on this iPhone. Signing out stops it.
+    func ask(_ model: Job, _ question: String) async throws -> String {
+        let work = Task { try await answer(of: model, to: question) }
+        open.insert(work)
+        defer { open.remove(work) }
+        return try await work.value
+    }
+
+    private func answer(of model: Job, to question: String) async throws -> String {
+        guard let team, let name = keyName(for: model) else { throw CancellationError() }
+        let session = platform.session
+        /// A key must not be saved or used for somebody else, or for another team.
+        func stillHere() throws {
+            guard session == platform.session, self.team?.id == team.id, !Task.isCancelled else { throw CancellationError() }
+        }
+        do {
+            var key = Keychain.read(name)
+            if key == nil {
+                key = try await platform.createKey(team: team.id, mode: model.servingKey ?? "test")
+                try stillHere()
+                try Keychain.write(name, key!)
+            }
+            let answer = try await platform.ask(model: model.id, prompt: modelPrompt(task: model.recipeId, value: question), key: key!)
+            try stillHere()
+            return answer
+        } catch let trouble as Trouble {
+            if trouble.code == "INVALID_KEY" { Keychain.remove(name) }  // revoked: the next try makes a new one
+            throw trouble
+        }
+    }
+
+    func hasKey(for model: Job) -> Bool { keyName(for: model).flatMap(Keychain.read) != nil }
+
+    private func keyName(for model: Job) -> String? { team.map { "key.\($0.id).\(model.servingKey ?? "test")" } }
+
+    /// Only after the server deleted it. When it refuses, it says why, and nothing changes.
+    func deleteAccount() async throws {
+        do { try await platform.deleteAccount() } catch { failed(error); throw error }
+        forget()
     }
 
     /// Shows the sign-in again once the server says the session is over.
@@ -73,12 +135,15 @@ final class Account {
         if (error as? Trouble)?.status == 401 && platform.session == nil { forget() }
     }
 
-    func signOut() async {
-        await platform.signOut()  // without a connection the iPhone still forgets the session
+    /// At once, also without a connection. The server hears it afterwards.
+    func signOut() {
+        let session = platform.session
         forget()
+        if let session { Task { await platform.end(session) } }
     }
 
     private func forget() {
+        open.forEach { $0.cancel() }
         Keychain.forgetAll()
         person = nil
         teamId = nil
