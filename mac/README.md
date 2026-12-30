@@ -1,0 +1,22 @@
+# Ekido for Mac
+
+The first step of ekido-ai/ekido-internal#230: a Mac joins with an invite code, takes pieces of a bulk run and answers them on its graphics chip.
+The client (`windows/src/bulk.rs`) and the engine (`windows/engine/main.cpp`) are the Windows app's, used unchanged.
+
+## Run it
+
+```bash
+cmake -S engine -B engine/build -DCMAKE_BUILD_TYPE=Release && cmake --build engine/build --target ekido-engine
+export EKIDO_ENGINE_BIN="$PWD/engine/build/ekido-engine"
+cargo run -- join <invite code>
+cargo run -- work      # a MacBook works only while plugged in
+cargo run -- earned
+```
+
+Against the stand-in: `node ../fake/phones.mjs prompts.json model.gguf`, then `EKIDO_DEVICES_URL=http://127.0.0.1:8030` and the code `test-invite`.
+
+## Where it stands
+
+- Works: tests, the engine builds with Metal, joining the stand-in as `mac`.
+- Not tried yet: taking a piece and sending answers, a real model, the live service.
+- Still to do: the window (start, pause, what it is doing, what it earned), and releasing a piece when the app is quit.

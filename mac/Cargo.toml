@@ -1,0 +1,18 @@
+[package]
+name = "ekido-mac"
+version = "0.1.0"
+edition = "2024"
+description = "Ekido for Mac: lend your graphics chip to bulk runs"
+license-file = "../LICENSE"
+publish = false
+
+# Its own workspace, like windows/: the server's checks on Linux don't need macOS libraries.
+[workspace]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ekido-devices-core = { path = "../core" }
+security-framework = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }
