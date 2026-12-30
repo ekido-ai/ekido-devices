@@ -98,7 +98,10 @@ pub fn extract_verified_kit(zip_path: &Path, paths: &AppPaths) -> Result<(), Str
                 return Err("Kit archive contains a symlink, which is refused.".to_string());
             }
 
-            let rel = safe_zip_path(entry.name())?;
+            let name = entry
+                .name()
+                .map_err(|e| format!("Could not read archive entry name: {e}"))?;
+            let rel = safe_zip_path(&name)?;
             let out_path = staging.join(rel);
 
             if entry.is_dir() {
