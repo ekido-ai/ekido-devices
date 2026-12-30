@@ -42,10 +42,18 @@ class Account private constructor(private val context: Context) {
     suspend fun refresh() {
         if (!signedIn) return
         attempt { platform.me() }.onSuccess { if (signedIn) person = it }.onFailure { failed(it); return }
+        addThisPhone()
         val asked = team ?: run { trouble = null; return }
         attempt { platform.jobs(asked.id) to platform.models(asked.id) }
             .onSuccess { (j, m) -> if (signedIn && team?.id == asked.id) { jobs = j; models = m; trouble = null } }
             .onFailure { failed(it) }
+    }
+
+    /** A phone that earns shows up in its owner's account. Without an answer it is tried again the next time. */
+    suspend fun addThisPhone() {
+        val who = person?.takeIf { it.id.isNotEmpty() } ?: return
+        val device = store.deviceId?.takeIf { it != store.added } ?: return
+        attempt { platform.addThisPhone(who, device) }.onSuccess { store.added = device }
     }
 
     /** Shows the sign-in again when the server says the session is over. */

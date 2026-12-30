@@ -18,6 +18,12 @@ class Store(context: Context) {
         get() = prefs.getString("device", null)
         set(value) = prefs.edit().putString("device", value).apply()
 
+    /** The device id that was added to an account. It is done once: a phone its owner removed on the site doesn't add itself again, and
+     *  somebody else who signs in here doesn't take it over. Joining again gives a new id, and so a new start. */
+    var added: String?
+        get() = prefs.getString("added", null)
+        set(value) = prefs.edit().putString("added", value).apply()
+
     var paused: Boolean
         get() = prefs.getBoolean("paused", false)
         set(value) = prefs.edit().putBoolean("paused", value).apply()

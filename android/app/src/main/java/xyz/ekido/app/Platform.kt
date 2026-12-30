@@ -11,7 +11,7 @@ import org.json.JSONException
 import org.json.JSONObject
 
 data class Team(val id: String, val name: String, val role: String) { val manages get() = role != "member" }
-data class Person(val email: String, val teams: List<Team>)
+data class Person(val email: String, val teams: List<Team>, val id: String = "")
 data class Member(val id: String, val email: String, val role: String, val invited: Boolean)
 data class Key(val id: String, val name: String, val mode: String, val prefix: String, val lastUsed: String?)
 data class Task(val id: String, val title: String, val kind: String, val input: String, val answer: String, val labels: List<String>, val floor: Double, val terms: String)
@@ -55,6 +55,13 @@ class Platform(private val store: Store) {
 
     fun signOut() { call("POST", "/auth/logout") }
     fun me(): Person = person(call("GET", "/me"))
+    /** This phone says, with its own key, that it belongs to `person`: it signs their account's id. The site then shows what it earns. */
+    fun addThisPhone(person: Person, device: String) {
+        val time = System.currentTimeMillis() / 1000 + store.clockOffset
+        val (nonce, signature) = checkNotNull(Core.sign(store.seed(), "POST", "/v1/me/devices", time, person.id.toByteArray())).split(" ")
+        call("POST", "/me/devices", JSONObject().put("device_id", device).put("time", time).put("nonce", nonce).put("signature", signature))
+    }
+
     fun createTeam(name: String) { call("POST", "/orgs", JSONObject().put("name", name)) }
 
     fun members(team: String): List<Member> = JSONObject(call("GET", "/orgs/${id(team)}")).getJSONArray("members").map {
@@ -176,7 +183,7 @@ class Platform(private val store: Store) {
 
     private fun person(text: String): Person {
         val answer = JSONObject(text)
-        return Person(answer.text("email") ?: "", answer.getJSONArray("orgs").map { Team(it.getString("org_id"), it.getString("name"), it.getString("role")) })
+        return Person(answer.text("email") ?: "", answer.getJSONArray("orgs").map { Team(it.getString("org_id"), it.getString("name"), it.getString("role")) }, answer.text("user_id") ?: "")
     }
 
     private fun job(it: JSONObject): Job {
