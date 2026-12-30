@@ -3,6 +3,7 @@
 #pragma once
 
 #include <fcntl.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -133,7 +134,13 @@ inline void save(const std::string& path, const std::vector<Core>& cores, Settin
     // Only this app may read or write it.
     const int saved = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     FILE* file = saved < 0 ? nullptr : ::fdopen(saved, "wb");
-    if (!file) return;
+    if (!file) {
+        if (saved >= 0) {  // opened, but no stream could be made from it
+            ::close(saved);
+            std::remove(temp.c_str());
+        }
+        return;
+    }
     const bool ok = std::fwrite(data.data(), 1, data.size(), file) == data.size();
     if (std::fclose(file) || !ok || std::rename(temp.c_str(), path.c_str())) std::remove(temp.c_str());
 }
