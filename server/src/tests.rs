@@ -386,6 +386,11 @@ async fn a_made_up_answer_is_found_and_not_paid() {
         204,
         "never both copies to one phone"
     );
+    let waiting = view(&app, run).await;
+    assert_eq!(
+        (&waiting["rows_done"], &waiting["rows_to_check"]),
+        (&json!(0), &json!(5))
+    );
     let (_, piece) = a.lease(&app).await;
     a.answer(&app, &piece, None).await;
     assert_eq!(view(&app, run).await["rows_done"], 0, "they don't agree");
@@ -393,6 +398,7 @@ async fn a_made_up_answer_is_found_and_not_paid() {
     b.answer(&app, &piece, None).await;
 
     assert_eq!(view(&app, run).await["status"], "done");
+    assert_eq!(view(&app, run).await["rows_to_check"], 0);
     assert_eq!(a.paid(&app).await.0, 5);
     assert_eq!(b.paid(&app).await.0, 5);
     assert_eq!(liar.paid(&app).await, (0, 0));
