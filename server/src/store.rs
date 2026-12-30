@@ -207,6 +207,11 @@ impl Store {
         Ok(row.map(|r| (r.get(0), r.get(1))))
     }
 
+    pub async fn is_pc(&self, id: Uuid) -> Result<bool> {
+        let sql = "SELECT platform = 'windows' FROM devices WHERE id = $1";
+        Ok(self.pool.get().await?.query_one(sql, &[&id]).await?.get(0))
+    }
+
     /// False if this request was seen before.
     pub async fn first_time(&self, device: Uuid, nonce: &str) -> Result<bool> {
         let client = self.pool.get().await?;

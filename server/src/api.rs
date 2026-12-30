@@ -179,6 +179,14 @@ async fn me(req: HttpRequest, body: web::Bytes, state: web::Data<State>) -> Answ
 async fn lease(req: HttpRequest, body: web::Bytes, state: web::Data<State>) -> Answer {
     let device = signed_in(&req, &body, &state.store).await?;
     let ask: LeaseRequest = parse(&body)?;
+    // Only a PC may have no battery: a phone that hides its heat gets no work.
+    if !ask.condition.has_battery_readings() && !state.store.is_pc(device).await? {
+        return Err(ApiError::new(
+            422,
+            "REQUEST_INVALID",
+            "Send the battery's charge and temperature.",
+        ));
+    }
     if !ask.condition.may_work() {
         return Err(ApiError::new(
             409,
