@@ -10,3 +10,6 @@ java/improper-intent-verification android/app/src/main/java/xyz/ekido/app/WorkSe
 java/android/missing-certificate-pinning android/app/src/main/java/xyz/ekido/app/Api.kt
 java/android/missing-certificate-pinning android/app/src/main/java/xyz/ekido/app/BringPage.kt
 java/android/missing-certificate-pinning android/app/src/main/java/xyz/ekido/app/Platform.kt
+# The model file's name comes from the server. Models.get refuses anything but 64 hex characters before it makes a path, so it can't leave the folder.
+java/path-injection android/app/src/main/java/xyz/ekido/app/Models.kt
+java/path-injection android/app/src/main/java/xyz/ekido/app/WorkService.kt
