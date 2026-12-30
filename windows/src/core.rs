@@ -550,7 +550,16 @@ fn last_error_line(logs: &VecDeque<String>) -> Option<&str> {
         "not found",
         "throw",
     ];
-    let useful = |line: &String| !line.trim().is_empty() && !line.starts_with("Error: ");
+    let useful = |line: &String| {
+        let trimmed = line.trim();
+        !trimmed.is_empty()
+            && !trimmed.starts_with("Error: ")
+            && !trimmed.starts_with("+ CategoryInfo")
+            && !trimmed.starts_with("+ FullyQualifiedErrorId")
+            && !trimmed.starts_with("At line:")
+            && !trimmed.starts_with("~~~")
+            && !trimmed.chars().all(|c| c == '~' || c == '^' || c == ' ')
+    };
     logs.iter()
         .rev()
         .filter(|line| useful(line))
@@ -559,13 +568,20 @@ fn last_error_line(logs: &VecDeque<String>) -> Option<&str> {
             MARKERS.iter().any(|m| lower.contains(m))
         })
         .or_else(|| logs.iter().rev().find(|line| useful(line)))
-        .map(String::as_str)
+        .map(|s| s.trim())
 }
 
 fn exit_error(prefix: &str, code: Option<i32>, suffix: &str, logs: &VecDeque<String>) -> String {
     let code_text = code.map_or_else(|| "unknown".to_string(), |c| c.to_string());
     match last_error_line(logs) {
-        Some(line) => format!("{prefix} (exit code {code_text}): {line} {suffix}"),
+        Some(line) => {
+            let sep = if line.ends_with(['.', '!', '?']) {
+                " "
+            } else {
+                ". "
+            };
+            format!("{prefix} (exit code {code_text}): {line}{sep}{suffix}")
+        }
         None => format!("{prefix} (exit code {code_text}). {suffix}"),
     }
 }
@@ -580,6 +596,12 @@ mod tests {
         logs.push_back(
             "The coordinator refused to sign this provider up (409): NAME_TAKEN".to_string(),
         );
+        logs.push_back("At line:1 char:1".to_string());
+        logs.push_back("+ ~~~~~".to_string());
+        logs.push_back(
+            "+ CategoryInfo          : NotSpecified: (:) [], RemoteException".to_string(),
+        );
+        logs.push_back("+ FullyQualifiedErrorId : NativeCommandError".to_string());
         logs.push_back("Closing.".to_string());
         let msg = exit_error(
             "The provider agent stopped",
@@ -587,9 +609,10 @@ mod tests {
             "Press Retry to reconnect.",
             &logs,
         );
-        assert!(msg.contains("exit code 1"));
-        assert!(msg.contains("NAME_TAKEN"));
-        assert!(!msg.contains("Closing."));
+        assert_eq!(
+            msg,
+            "The provider agent stopped (exit code 1): The coordinator refused to sign this provider up (409): NAME_TAKEN. Press Retry to reconnect."
+        );
     }
 
     #[test]
