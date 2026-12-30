@@ -286,7 +286,79 @@ Request parse_request(const std::string& line) {
     return req;
 }
 
-std::string escape_json(const std::string& s) {
+// Replaces invalid or truncated UTF-8 byte sequences with U+FFFD using maximal-subpart rules,
+// matching Rust's String::from_utf8_lossy and Kotlin's ByteArray.decodeToString().
+// Byte-level BPE models (like Qwen2.5 on Hindi) can stop mid-character at max_tokens.
+std::string sanitize_utf8(const std::string& input) {
+    auto is_cont = [](unsigned char b) { return (b & 0xC0) == 0x80; };
+    std::string out;
+    out.reserve(input.size());
+    size_t i = 0;
+    const size_t n = input.size();
+    while (i < n) {
+        unsigned char c = static_cast<unsigned char>(input[i]);
+        if (c <= 0x7F) {
+            out.push_back(static_cast<char>(c));
+            i += 1;
+        } else if (c >= 0xC2 && c <= 0xDF) {
+            if (i + 1 < n && is_cont(static_cast<unsigned char>(input[i + 1]))) {
+                out.append(input, i, 2);
+                i += 2;
+            } else {
+                out += "\xEF\xBF\xBD";
+                i += 1;
+            }
+        } else if (c >= 0xE0 && c <= 0xEF) {
+            unsigned char b1_min = (c == 0xE0) ? 0xA0 : 0x80;
+            unsigned char b1_max = (c == 0xED) ? 0x9F : 0xBF;
+            if (i + 1 < n) {
+                unsigned char b1 = static_cast<unsigned char>(input[i + 1]);
+                if (b1 >= b1_min && b1 <= b1_max) {
+                    if (i + 2 < n && is_cont(static_cast<unsigned char>(input[i + 2]))) {
+                        out.append(input, i, 3);
+                        i += 3;
+                    } else {
+                        out += "\xEF\xBF\xBD";
+                        i += 2;
+                    }
+                    continue;
+                }
+            }
+            out += "\xEF\xBF\xBD";
+            i += 1;
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            unsigned char b1_min = (c == 0xF0) ? 0x90 : 0x80;
+            unsigned char b1_max = (c == 0xF4) ? 0x8F : 0xBF;
+            if (i + 1 < n) {
+                unsigned char b1 = static_cast<unsigned char>(input[i + 1]);
+                if (b1 >= b1_min && b1 <= b1_max) {
+                    if (i + 2 < n && is_cont(static_cast<unsigned char>(input[i + 2]))) {
+                        if (i + 3 < n && is_cont(static_cast<unsigned char>(input[i + 3]))) {
+                            out.append(input, i, 4);
+                            i += 4;
+                        } else {
+                            out += "\xEF\xBF\xBD";
+                            i += 3;
+                        }
+                        continue;
+                    }
+                    out += "\xEF\xBF\xBD";
+                    i += 2;
+                    continue;
+                }
+            }
+            out += "\xEF\xBF\xBD";
+            i += 1;
+        } else {
+            out += "\xEF\xBF\xBD";
+            i += 1;
+        }
+    }
+    return out;
+}
+
+std::string escape_json(const std::string& raw) {
+    const std::string s = sanitize_utf8(raw);
     std::string out;
     out.reserve(s.size() + 8);
     for (unsigned char c : s) {

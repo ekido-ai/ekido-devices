@@ -15,18 +15,17 @@ encoded = [r["prompt"].replace("\n", "\\n") for r in rows]
 env = os.environ | {"LD_LIBRARY_PATH": str(pathlib.Path(answers_bin).resolve().parent)}
 proc = subprocess.run(
     [answers_bin, str(pathlib.Path(model_path).resolve()), str(max_tokens), "every"],
-    input="\n".join(encoded) + "\n",
+    input=("\n".join(encoded) + "\n").encode("utf-8"),
     capture_output=True,
-    text=True,
-    encoding="utf-8",
     env=env,
     timeout=600,
 )
-print(proc.stderr.strip(), flush=True)
+print(proc.stderr.decode("utf-8", errors="replace").strip(), flush=True)
 if proc.returncode != 0:
     sys.exit(f"ekidoanswers failed with exit code {proc.returncode}")
 
-lines = proc.stdout.split("\n")[: len(rows)]
+# Match Kotlin's ByteArray.decodeToString() when a byte-level BPE model stops mid-character.
+lines = proc.stdout.decode("utf-8", errors="replace").split("\n")[: len(rows)]
 if len(lines) != len(rows):
     sys.exit(f"Expected {len(rows)} answers, got {len(lines)}")
 
