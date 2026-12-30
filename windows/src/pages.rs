@@ -238,6 +238,33 @@ impl Hub {
         );
     }
 
+    pub fn user_id(&self) -> Option<String> {
+        self.me.as_ref()?.user_id.clone()
+    }
+
+    pub fn client(&self) -> Client {
+        self.client.clone()
+    }
+
+    pub fn sign_in_with_link(&mut self, raw: String, cx: &mut Context<Self>) {
+        let Some(token) = platform::token_from(&raw) else {
+            self.error = Some("That sign-in link wasn't complete.".into());
+            return cx.notify();
+        };
+        self.page = Page::Models;
+        self.run(
+            "Signing in…",
+            cx,
+            move |c| c.finish_sign_in(&token),
+            |this, me, cx| {
+                this.me = Some(me);
+                this.link_sent = false;
+                Self::clear(&this.link_box, cx);
+                this.load_page(cx);
+            },
+        );
+    }
+
     fn sign_in(&mut self, cx: &mut Context<Self>) {
         let Some(token) = platform::token_from(&Self::text(&self.link_box, cx)) else {
             self.error = Some("Paste the whole link from the email.".into());
@@ -690,11 +717,21 @@ impl Hub {
 
     fn train(&self, cx: &mut Context<Self>) -> Div {
         let Some(recipe) = &self.recipe else {
-            let list = card()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(title("What should your model do?"));
+            let list = card().flex().flex_col().gap(px(8.)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(title("What should your model do?"))
+                    .child(
+                        link("open-assistant", "Ask the assistant").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.show(Page::Assistant, cx);
+                            },
+                        )),
+                    ),
+            );
             let mut grid = div().flex().flex_wrap().gap(px(8.));
             for (i, recipe) in self.recipes.iter().enumerate() {
                 let chosen = recipe.clone();

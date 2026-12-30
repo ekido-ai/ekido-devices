@@ -57,6 +57,8 @@ pub struct Org {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Me {
+    #[serde(default)]
+    pub user_id: Option<String>,
     pub email: Option<String>,
     #[serde(default)]
     pub orgs: Vec<Org>,
@@ -483,6 +485,12 @@ impl Client {
         let org = segment(org)?;
         let key = segment(key)?;
         self.send("DELETE", &format!("/orgs/{org}/api-keys/{key}"), None, 15)?;
+        Ok(())
+    }
+
+    /// Links this PC's signed identity note to the signed-in Ekido account (`ekido.xyz/my-devices`).
+    pub fn link_device(&self, body: &Value) -> Result<()> {
+        self.send("POST", "/me/devices", Some(body), 30)?;
         Ok(())
     }
 

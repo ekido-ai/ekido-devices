@@ -194,6 +194,7 @@ pub fn short_wallet(addr: &str) -> String {
     }
 }
 
+#[cfg(test)]
 pub fn coordinator_http_base(ws_url: &str) -> String {
     ws_url
         .replacen("wss://", "https://", 1)

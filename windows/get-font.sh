@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Gets our typeface, Satoshi by the Indian Type Foundry, from its official site.
+# Its licence (ITF Free Font License 2.0) allows using it in our own app, but not handing it out in a repository.
+set -euo pipefail
+cd "$(dirname "$0")"
+OUT=assets/fonts/satoshi.ttf
+SUM=02ad131926aa46d282b6af73ad2bcaecb0ec6ef3b830a2f08dcabef44f1140ff
+right() { echo "$SUM  $OUT" | sha256sum -c --status 2>/dev/null; }
+if right; then exit 0; fi
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+curl -fsSL --retry 3 -o "$work/satoshi.zip" https://api.fontshare.com/v2/fonts/download/satoshi
+mkdir -p "$(dirname "$OUT")"
+unzip -p "$work/satoshi.zip" Satoshi_Complete/Fonts/TTF/Satoshi-Variable.ttf > "$OUT"
+if ! right; then rm -f "$OUT"; echo "the font file is not the one we checked" >&2; exit 1; fi

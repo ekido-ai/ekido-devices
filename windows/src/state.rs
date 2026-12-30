@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{self, MAX_LOG_LINES, Settings};
 use crate::earnings::EarningsSummary;
+use crate::gpu::GpuInfo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,6 +42,9 @@ pub struct Snapshot {
     pub logs: Vec<String>,
     pub error: Option<String>,
     pub kit_installed: bool,
+    pub gpu: Option<GpuInfo>,
+    pub start_with_windows: bool,
+    pub device_linked: bool,
 }
 
 /// Editable non-secret settings exposed to the window.
@@ -84,10 +88,19 @@ pub struct InnerState {
     pub game_last_seen_unix: Option<u64>,
     /// Whether the user clicked Start in this session (auto-resume only acts when true).
     pub want_running: bool,
+    pub gpu: Option<GpuInfo>,
+    pub start_with_windows: bool,
+    pub device_linked: bool,
 }
 
 impl InnerState {
-    pub fn new(settings: Settings, earnings: EarningsSummary, kit_installed: bool) -> Self {
+    pub fn new(
+        settings: Settings,
+        earnings: EarningsSummary,
+        kit_installed: bool,
+        start_with_windows: bool,
+        device_linked: bool,
+    ) -> Self {
         let (state, detail) = if kit_installed {
             (State::Paused, "Ready to start earning".to_string())
         } else {
@@ -110,6 +123,9 @@ impl InnerState {
             error: None,
             game_last_seen_unix: None,
             want_running: false,
+            gpu: None,
+            start_with_windows,
+            device_linked,
         }
     }
 
@@ -145,6 +161,9 @@ impl InnerState {
             logs: self.logs.iter().cloned().collect(),
             error: self.error.clone(),
             kit_installed: self.kit_installed,
+            gpu: self.gpu.clone(),
+            start_with_windows: self.start_with_windows,
+            device_linked: self.device_linked,
         }
     }
 }

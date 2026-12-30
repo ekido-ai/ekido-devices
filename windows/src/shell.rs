@@ -1,14 +1,19 @@
 //! What Windows itself provides and GPUI doesn't: the icon beside the clock, hiding the window to
-//! it, and allowing only one copy of the app. All plain Win32.
+//! it, single-instance locking, start-with-Windows, and `ekido://` sign-in deep links. All plain Win32.
 
+use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::thread;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ, RegCloseKey, RegCreateKeyExW,
+    RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -24,6 +29,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::core::AppContext;
 
 const TRAY_CLASS: &str = "EkidoTray";
+const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "Ekido";
+const SCHEME_KEY: &str = r"Software\Classes\ekido";
+const SCHEME_CMD_KEY: &str = r"Software\Classes\ekido\shell\open\command";
 const SHOW: u32 = WM_APP + 1;
 const TRAY_EVENT: u32 = WM_APP + 2;
 const MENU_OPEN: usize = 1;
@@ -55,6 +64,124 @@ pub fn claim_single_instance() -> Option<isize> {
         }
         Some(mutex as isize)
     }
+}
+
+/// Saves an `ekido://` sign-in link for the main window to pick up (works whether closed or running).
+pub fn save_pending_link(data_dir: &Path, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("ekido://") && trimmed.len() <= 2048 {
+        let _ = std::fs::create_dir_all(data_dir);
+        let _ = std::fs::write(data_dir.join("pending-link"), trimmed);
+    }
+}
+
+pub fn take_pending_link(data_dir: &Path) -> Option<String> {
+    let file = data_dir.join("pending-link");
+    let raw = std::fs::read_to_string(&file).ok()?;
+    let _ = std::fs::remove_file(&file);
+    let trimmed = raw.trim();
+    trimmed.starts_with("ekido://").then(|| trimmed.to_string())
+}
+
+pub fn is_start_with_windows() -> bool {
+    let subkey = wide(RUN_SUBKEY);
+    let value = wide(RUN_VALUE);
+    unsafe {
+        let mut hkey: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey)
+            != ERROR_SUCCESS
+        {
+            return false;
+        }
+        let status = RegQueryValueExW(
+            hkey,
+            value.as_ptr(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        RegCloseKey(hkey);
+        status == ERROR_SUCCESS
+    }
+}
+
+pub fn set_start_with_windows(on: bool) -> Result<(), String> {
+    let subkey = wide(RUN_SUBKEY);
+    let value = wide(RUN_VALUE);
+    if on {
+        let exe = std::env::current_exe().map_err(|e| format!("Could not find app path: {e}"))?;
+        let quoted = format!("\"{}\"", exe.display());
+        write_hkcu_string(RUN_SUBKEY, RUN_VALUE, &quoted)
+    } else {
+        unsafe {
+            let mut hkey: HKEY = std::ptr::null_mut();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_WRITE, &mut hkey)
+                != ERROR_SUCCESS
+            {
+                return Ok(());
+            }
+            let _ = RegDeleteValueW(hkey, value.as_ptr());
+            RegCloseKey(hkey);
+        }
+        Ok(())
+    }
+}
+
+/// Registers `ekido://` under HKCU (no admin prompt) so emailed sign-in links open this app.
+pub fn register_url_scheme() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let _ = write_hkcu_string(SCHEME_KEY, "", "URL:Ekido Sign-In");
+    let _ = write_hkcu_string(SCHEME_KEY, "URL Protocol", "");
+    let command = format!("\"{}\" \"%1\"", exe.display());
+    let _ = write_hkcu_string(SCHEME_CMD_KEY, "", &command);
+}
+
+fn write_hkcu_string(subkey: &str, name: &str, data: &str) -> Result<(), String> {
+    let subkey_w = wide(subkey);
+    let name_w = wide(name);
+    let data_w = wide(data);
+    let bytes_len = (data_w.len() * std::mem::size_of::<u16>()) as u32;
+    unsafe {
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let created = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey_w.as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            KEY_WRITE,
+            std::ptr::null(),
+            &mut hkey,
+            std::ptr::null_mut(),
+        );
+        if created != ERROR_SUCCESS {
+            return Err("Could not update Windows settings.".to_string());
+        }
+        let status = RegSetValueExW(
+            hkey,
+            name_w.as_ptr(),
+            0,
+            REG_SZ,
+            data_w.as_ptr() as *const u8,
+            bytes_len,
+        );
+        RegCloseKey(hkey);
+        if status != ERROR_SUCCESS {
+            return Err("Could not save Windows setting.".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Opens only verified `https://` URLs in the default browser.
+pub fn open_https_url(url: &str) {
+    if !url.starts_with("https://") || url.contains(['"', '\r', '\n']) {
+        return;
+    }
+    let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
 }
 
 pub fn remember_main_window(hwnd: isize) {
