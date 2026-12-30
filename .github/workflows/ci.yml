@@ -205,6 +205,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ninja-build openjdk-21-jdk-headless
+      - name: Test CPU tuning
+        run: |
+          g++ -std=c++20 -Wall -Wextra -Werror android/engine/test/tune.cpp -o test-tune
+          ./test-tune
       - name: Build the engine
         run: |
           export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64
