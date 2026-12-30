@@ -137,8 +137,12 @@ impl Phone {
     }
 
     async fn join_with(&mut self, app: &impl Api, invite: &str) -> (u16, Value) {
+        self.join_as(app, invite, "android").await
+    }
+
+    async fn join_as(&mut self, app: &impl Api, invite: &str, platform: &str) -> (u16, Value) {
         self.id = "new".into();
-        let body = json!({"invite": invite, "public_key": self.key.public_key(), "platform": "android", "app_version": "0.1", "hardware": "Test phone"});
+        let body = json!({"invite": invite, "public_key": self.key.public_key(), "platform": platform, "app_version": "0.1", "hardware": "Test phone"});
         let answer = self.call(app, "POST", "/v1/devices/join", body).await;
         if answer.0 == 201 {
             self.id = answer.1["device_id"].as_str().unwrap().into();
@@ -619,6 +623,29 @@ async fn a_warm_or_unplugged_phone_gets_nothing_and_a_released_piece_moves_on() 
     let (_, moved) = b.lease(&app).await;
     assert_eq!(moved["piece_id"], piece["piece_id"]);
     assert_eq!(moved["lease"], 2);
+}
+
+#[actix_web::test]
+async fn a_pc_without_a_battery_works_and_a_phone_that_hides_its_battery_does_not() {
+    let (app, store) = service!();
+    start(&app, &store, 5, 1).await;
+    let ask = json!({"condition": {"charging": true, "unmetered": true}, "models": []});
+    let phone = Phone::join(&app).await;
+    let (status, answer) = phone
+        .call(&app, "POST", "/v1/work/lease", ask.clone())
+        .await;
+    assert_eq!((status, &answer["error"]), (422, &json!("REQUEST_INVALID")));
+
+    let mut pc = Phone {
+        key: Identity::create().unwrap(),
+        id: String::new(),
+    };
+    let invite = ours(&app, "POST", "/internal/invites", Value::Null).await.1;
+    let joined = pc
+        .join_as(&app, invite["invite"].as_str().unwrap(), "windows")
+        .await;
+    assert_eq!(joined.0, 201);
+    assert_eq!(pc.call(&app, "POST", "/v1/work/lease", ask).await.0, 200);
 }
 
 #[actix_web::test]
