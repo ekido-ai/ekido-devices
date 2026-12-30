@@ -223,8 +223,8 @@ jobs:
           build/ekidobench sweep model.gguf | tee sweep.txt
           grep -q "BEST HERE" sweep.txt
           ! grep -qE "DIFFERENT|failed" sweep.txt
-      - name: Compare the answers with llama.cpp's
+      - name: Compare Fast CPU and NPU answers with llama.cpp and print speeds
         run: |
           python3 -m venv venv
           venv/bin/pip install -q numpy==2.3.5 PyYAML==6.0.3 requests==2.32.5 tqdm==4.67.1
-          venv/bin/python android/engine/test/check.py model.gguf build build/_deps/llama-src/gguf-py
+          venv/bin/python -u android/engine/test/check.py model.gguf build build/_deps/llama-src/gguf-py

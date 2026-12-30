@@ -1,10 +1,11 @@
-// Answers many rows at once with the CPU and the NPU working at the same time.
+// Answers many rows at once on the CPU, with an NPU when available.
 //
-// The NPU does the big block of every layer (npu.h). The CPU does the rest: attention, the small multiplications and the choice
+// When present the NPU does the big block of every layer (npu.h). The CPU does the rest: attention and the choice
 // of the next word. A general engine runs a layer as some 25 small steps and all cores wait for each other after each one, which
 // took a third of their time. Here a core takes eight rows through everything a layer needs from it, then takes the next eight.
 //
-// The rows are in groups of Npu::kRows. While the NPU has one group, the cores work on another. Work for the NPU goes first, and
+// With the CPU alone a core takes its eight rows through all layers before choosing words.
+// With the NPU the rows are in groups of Npu::kRows. While the NPU has one group, the cores work on another. Work for the NPU goes first, and
 // choosing words, which nothing waits for as urgently, fills the gaps.
 //
 // Made for one kind of model: Qwen2 with 8-bit weights. open() returns null for anything else.
@@ -33,6 +34,9 @@
 #include "llama.h"
 #include "npu.h"
 #include "scorer.h"
+#include "tune.h"
+
+constexpr int kMaxContext = 16384;
 
 struct Row {
     std::vector<llama_token> prompt;
@@ -44,26 +48,39 @@ struct Row {
 
 class Fast {
    public:
-    static constexpr int kRows = Npu::kRows, kChunk = 8, kWords = 512, kMost = 4;
+    static constexpr int kChunk = 8, kWords = 512, kMost = 4, kHead = 64;
 
-    static std::unique_ptr<Fast> open(const char* path, const llama_model* model, Npu& npu, const std::vector<int>& cores) {
-        std::unique_ptr<Fast> made(new Fast(npu, llama_model_get_vocab(model), cores));
+    static std::unique_ptr<Fast> open(const char* path, const llama_model* model, Npu* npu) {
+        std::unique_ptr<Fast> made(new Fast(npu, llama_model_get_vocab(model)));
         return made->load(path) ? std::move(made) : nullptr;
     }
 
     ~Fast() { if (file_) std::fclose(file_); }
 
+    bool configure(const std::vector<int>& cores, int rows) {
+        if (cores.empty() || (!npu_ && (rows < kChunk || rows > 64 || rows % kChunk))) return false;
+        cores_ = cores;
+        const int capacity = npu_ ? Npu::kRows : rows;
+        if (capacity_ != capacity) groups_.clear();
+        capacity_ = capacity;
+        return true;
+    }
+
     // False when stopped, when the NPU failed, or when a row is too long.
-    bool answer(std::vector<Row>& rows, int max_tokens, const std::atomic<bool>& stop, int groups) {
+    bool answer(std::vector<Row>& rows, int max_tokens, const std::atomic<bool>& stop, int groups, tune::Clock::time_point deadline) {
+        if (rows.empty()) return true;
+        if (!capacity_ || max_tokens <= 0 || max_tokens >= kMaxContext) return false;
+        deadline_ = deadline;
         rows_ = &rows;
         max_tokens_ = max_tokens;
         stop_ = &stop;
         waiting_ = 0;
         failed_ = false;
         int longest = 0;
-        same_ = int(rows[0].prompt.size()) - 1;
+        same_ = kMaxContext;
         std::vector<llama_token> used;
         for (const Row& row : rows) {
+            if (row.prompt.empty() || row.prompt.size() > size_t(kMaxContext - max_tokens)) return false;
             // The rows of a run start with the same instruction. It is read once and copied to every row.
             same_ = std::min(same_, int(row.prompt.size()) - 1);
             same_ = int(std::mismatch(row.prompt.begin(), row.prompt.begin() + same_, rows[0].prompt.begin()).first - row.prompt.begin());
@@ -71,13 +88,15 @@ class Fast {
             used.insert(used.end(), row.prompt.begin(), row.prompt.end());
         }
         room_ = (longest + max_tokens + 7) / 8 * 8;
-        if (room_ > 1024 || !add_words(std::move(used))) return false;
+        if ((npu_ && room_ > 1024) || !add_words(std::move(used))) return false;
         make_turns();
         const int count = int(rows.size());
-        groups = std::clamp((count + kRows - 1) / kRows, 1, std::min(groups, kMost));
-        slots_ = std::min((count + groups - 1) / groups, kRows);
-        const size_t one = size_t(room_) * layers_ * kv_heads_ * head_ * 2;
-        if (first_.size() < one) first_.resize(one);
+        groups = npu_ ? std::min(1 + (count - 1) / capacity_, std::clamp(groups, 1, kMost)) : 1;
+        slots_ = std::min(1 + (count - 1) / groups, capacity_);
+        // Each slot can be refilled with the longest row.
+        if (!npu_) slots_ = std::min(slots_, kMaxContext / room_);
+        const size_t one = size_t(room_) * layers_ * kv_heads_ * kHead * 2;
+        if (npu_ && same_ > 0 && first_.size() < one) first_.resize(one);
         groups_.resize(std::max<size_t>(groups_.size(), groups));
         for (auto& g : groups_) if (g) { g->state = kEnded; g->busy = 0; }
         for (int g = 0; g < groups; g++) {
@@ -96,15 +115,15 @@ class Fast {
         order_ = 0;
         for (int g = 0; g < groups; g++) {
             for (int s = 0; s < slots_; s++) fill(*groups_[g], s);
-            for (int s = slots_; s < kRows; s++) groups_[g]->slot[s].row = -1;
+            for (int s = slots_; s < capacity_; s++) groups_[g]->slot[s].row = -1;
             begin(*groups_[g]);
         }
         std::vector<std::thread> threads;
-        threads.emplace_back([this] { feed(); });
+        if (npu_) threads.emplace_back([this] { feed(); });
         for (size_t i = 1; i < cores_.size(); i++) threads.emplace_back([this, i] { work(int(i)); });
         work(0);
         for (std::thread& t : threads) t.join();
-        return !failed_ && !stop;
+        return !failed_ && !stopped();
     }
 
     double npu_seconds = 0, score_seconds = 0, wait_seconds = 0;  // of the last call; the last two are of all cores together
@@ -116,7 +135,8 @@ class Fast {
     enum State { kCpu, kNpu, kScore, kEnded };
 
     struct Group {
-        explicit Group(const Fast& f) : slot(kRows), x(size_t(kRows) * f.size_), ends(x.size()), in(x.size()), out(x.size()), packed(kai_get_lhs_packed_size_lhs_quant_pack_qai8dxp_f32(kRows, f.size_, 4, 4, 1)) {}
+        explicit Group(const Fast& f) : slot(f.capacity_), x(slot.size() * f.size_), ends(x.size()), in(f.npu_ ? x.size() : 0), out(in.size()),
+            packed(kai_get_lhs_packed_size_lhs_quant_pack_qai8dxp_f32(slot.size(), f.size_, 4, 4, 1)) {}
         std::vector<Slot> slot;
         std::vector<float> x, ends;  // every row's numbers between the layers, and what the asking rows ended with
         std::vector<int16_t> in, out;
@@ -134,14 +154,14 @@ class Fast {
     // One weight in the layout Arm's function wants.
     struct Weight { std::vector<char> data; size_t rows = 0, width = 0; };
 
-    struct Layer { std::vector<float> before, middle; Weight qkv, o; };
+    struct Layer { std::vector<float> before, middle; Weight qkv, o, gate, up, down; };
 
     struct Scratch {
-        std::vector<float> a, qkv, t, o, scores;
+        std::vector<float> a, qkv, t, o, scores, gate, up;
         std::vector<char> packed;
     };
 
-    Fast(Npu& npu, const llama_vocab* vocab, const std::vector<int>& cores) : npu_(npu), vocab_(vocab), cores_(cores) {}
+    Fast(Npu* npu, const llama_vocab* vocab) : npu_(npu), vocab_(vocab) {}
 
     // ---------------------------------------------------------------- the model file
 
@@ -192,6 +212,11 @@ class Fast {
         return true;
     }
 
+    bool matrix(const std::string& name, int width, int rows) const {
+        const ggml_tensor* t = ggml_get_tensor(names_, name.c_str());
+        return t && t->type == GGML_TYPE_Q8_0 && t->ne[0] == width && t->ne[1] == rows && t->ne[2] == 1 && t->ne[3] == 1;
+    }
+
     bool load(const char* path) {
         ggml_context* names = nullptr;
         const std::unique_ptr<gguf_context, decltype(&gguf_free)> info(gguf_init_from_file(path, {true, &names}), gguf_free);
@@ -201,36 +226,57 @@ class Fast {
         file_ = std::fopen(path, "rb");
         if (!info || !file_) return false;
         const int64_t kind = gguf_find_key(info_, "general.architecture");
-        if (kind < 0 || std::strcmp(gguf_get_val_str(info_, kind), "qwen2") != 0) return false;
+        if (kind < 0 || gguf_get_kv_type(info_, kind) != GGUF_TYPE_STRING || std::strcmp(gguf_get_val_str(info_, kind), "qwen2") != 0) return false;
         double size, heads, kv_heads, layers, eps, base;
         if (!number("qwen2.embedding_length", size) || !number("qwen2.attention.head_count", heads) || !number("qwen2.attention.head_count_kv", kv_heads) ||
             !number("qwen2.block_count", layers) || !number("qwen2.attention.layer_norm_rms_epsilon", eps) || !number("qwen2.rope.freq_base", base)) return false;
+        // Seven heads of 64 numbers share their keys and values.
+        if (!(kv_heads >= 1 && kv_heads <= 128 && kv_heads == int(kv_heads) && heads == 7 * kv_heads && size == kHead * heads &&
+              layers >= 1 && layers <= 256 && layers == int(layers) && eps > 0 && base > 0)) return false;
+        if (npu_ && layers != npu_->layers()) return false;
         size_ = int(size);
         kv_heads_ = int(kv_heads);
         layers_ = int(layers);
-        shared_ = int(heads / kv_heads);
-        head_ = int(size / heads);
         eps_ = float(eps);
         base_ = base;
-        // The attention below is written for heads of 64 numbers, seven of which share their keys and values.
-        if (head_ != 64 || shared_ != 7 || size_ != head_ * shared_ * kv_heads_ || size_ % 8 != 0 || layers_ != npu_.layers()) return false;
+        if (!npu_) {
+            double hidden;
+            if (!number("qwen2.feed_forward_length", hidden) || !(hidden >= 32 && hidden <= 65536) || hidden != int(hidden) || int(hidden) % 32) return false;
+            hidden_ = int(hidden);
+        }
         layer_.resize(layers_);
-        const int half = kv_heads_ * head_;
+        const int half = kv_heads_ * kHead;
         for (int n = 0; n < layers_; n++) {
             const std::string at = "blk." + std::to_string(n) + ".";
             std::vector<float> all, part, bias, some;
             for (const char* which : {"attn_q", "attn_k", "attn_v"}) {
+                const int outputs = all.empty() ? size_ : half;
+                if (!npu_ && !matrix(at + which + ".weight", size_, outputs)) return false;
                 if (!floats(at + which + ".weight", part) || !floats(at + which + ".bias", some)) return false;
+                if (some.size() != size_t(outputs)) return false;
                 all.insert(all.end(), part.begin(), part.end());
                 bias.insert(bias.end(), some.begin(), some.end());
             }
             if (all.size() != size_t(size_) * (size_ + 2 * half) || bias.size() != size_t(size_ + 2 * half)) return false;
             layer_[n].qkv = pack(all, size_ + 2 * half, size_, bias);
+            if (!npu_ && !matrix(at + "attn_output.weight", size_, size_)) return false;
             if (!floats(at + "attn_output.weight", part) || part.size() != size_t(size_) * size_) return false;
             layer_[n].o = pack(part, size_, size_, {});
             if (!floats(at + "attn_norm.weight", layer_[n].before) || !floats(at + "ffn_norm.weight", layer_[n].middle)) return false;
+            if (layer_[n].before.size() != size_t(size_) || layer_[n].middle.size() != size_t(size_)) return false;
+            if (!npu_) {
+                auto weight = [&](const std::string& which, int width, int rows, Weight& w) {
+                    const std::string name = at + "ffn_" + which;
+                    if (!matrix(name + ".weight", width, rows) || gguf_find_tensor(info_, (name + ".bias").c_str()) >= 0 ||
+                        !floats(name + ".weight", part)) return false;
+                    w = pack(part, rows, width, {});
+                    return true;
+                };
+                if (!weight("gate", size_, hidden_, layer_[n].gate) || !weight("up", size_, hidden_, layer_[n].up) ||
+                    !weight("down", hidden_, size_, layer_[n].down)) return false;
+            }
         }
-        if (!floats("output_norm.weight", last_)) return false;
+        if (!floats("output_norm.weight", last_) || last_.size() != size_t(size_)) return false;
 
         const char* name = gguf_find_tensor(info_, "output.weight") >= 0 ? "output.weight" : "token_embd.weight";
         if (gguf_find_tensor(info_, "output.bias") >= 0) return false;
@@ -313,20 +359,20 @@ class Fast {
     }
 
     void make_turns() {
-        if (int(turns_.size()) >= room_ * head_) return;
-        turns_.resize(size_t(room_) * head_);
+        if (int(turns_.size()) >= room_ * kHead) return;
+        turns_.resize(size_t(room_) * kHead);
         for (int at = 0; at < room_; at++) {
-            for (int i = 0; i < head_ / 2; i++) {
-                const double angle = at * std::pow(base_, -2.0 * i / head_);
-                turns_[at * head_ + i] = float(std::cos(angle));
-                turns_[at * head_ + head_ / 2 + i] = float(std::sin(angle));
+            for (int i = 0; i < kHead / 2; i++) {
+                const double angle = at * std::pow(base_, -2.0 * i / kHead);
+                turns_[at * kHead + i] = float(std::cos(angle));
+                turns_[at * kHead + kHead / 2 + i] = float(std::sin(angle));
             }
         }
     }
 
     // Turns one head by its place in the row, and makes it small.
     void turn(const float* in, int at, float scale, float16_t* out) const {
-        const float *c = &turns_[size_t(at) * head_], *s = c + 32;
+        const float *c = &turns_[size_t(at) * kHead], *s = c + 32;
         for (int i = 0; i < 32; i += 8) {
             float32x4_t p[2], q[2];
             for (int k = 0; k < 2; k++) {
@@ -397,13 +443,34 @@ class Fast {
 
     float16_t* memory(Group& g, int layer, int slot) const {
         const size_t one = size_t(room_) * kv_heads_ * 128;
+        // With one CPU group, slot zero keeps the shared start even when it gets a new row.
+        if (!npu_ && slot < 0) slot = 0;
         return slot < 0 ? first_.data() + one * layer : g.memory.get() + one * (size_t(layer) * slots_ + slot);
     }
 
-    // Everything the CPU does for some rows between two calls of the NPU. phase 0 starts from the words, phase `layers_` ends the step.
+    void feed_forward(const Layer& layer, int count, float* x, Scratch& s) const {
+        const size_t length = size_t(count) * hidden_;
+        s.gate.resize(length);
+        s.up.resize(length);
+        kai_run_lhs_quant_pack_qai8dxp_f32(count, size_, 4, 4, 1, 0, s.a.data(), size_ * sizeof(float), s.packed.data());
+        multiply(s.packed.data(), count, layer.gate, 0, hidden_, s.gate.data(), hidden_);
+        multiply(s.packed.data(), count, layer.up, 0, hidden_, s.up.data(), hidden_);
+        for (size_t i = 0; i < length; i += 4) {
+            const float32x4_t gate = vld1q_f32(&s.gate[i]), one = vdupq_n_f32(1);
+            // Keep the exponent non-positive on both sides of zero.
+            const float32x4_t e = exponent(vnegq_f32(vabsq_f32(gate)));
+            const float32x4_t sigmoid = vdivq_f32(vbslq_f32(vcgezq_f32(gate), one, e), vaddq_f32(one, e));
+            vst1q_f32(&s.gate[i], vmulq_f32(vmulq_f32(gate, sigmoid), vld1q_f32(&s.up[i])));
+        }
+        kai_run_lhs_quant_pack_qai8dxp_f32(count, hidden_, 4, 4, 1, 0, s.gate.data(), hidden_ * sizeof(float), s.packed.data());
+        multiply(s.packed.data(), count, layer.down, 0, size_, s.o.data(), size_);
+        for (size_t i = 0; i < size_t(count) * size_; i += 4) vst1q_f32(x + i, vaddq_f32(vld1q_f32(x + i), vld1q_f32(&s.o[i])));
+    }
+
+    // Phase 0 starts from the words, phase `layers_` ends the step.
     // With `reading`, the rows are the words of the shared start, one after the other.
     void between(Group& g, int phase, int from, int to, Scratch& s, bool reading = false) {
-        const int half = kv_heads_ * 64, wide = size_ + 2 * half, count = to - from;
+        const int half = kv_heads_ * kHead, wide = size_ + 2 * half, count = to - from;
         bool any = false;
         for (int r = from; r < to; r++) any = any || g.slot[r].row >= 0;
         if (!any) return;
@@ -412,9 +479,10 @@ class Fast {
             if (phase == 0) {
                 if (g.slot[r].row < 0) { std::fill_n(x, size_, 0.f); continue; }
                 const std::vector<float> word = read_word(g.slot[r].next);
+                if (word.empty()) { failed_ = true; return; }
                 std::copy(word.begin(), word.end(), x);
-            } else {
-                Npu::add_steps(&g.out[size_t(r) * size_], x, size_, npu_.out_scale(phase - 1));
+            } else if (npu_) {
+                Npu::add_steps(&g.out[size_t(r) * size_], x, size_, npu_->out_scale(phase - 1));
             }
             if (phase == layers_) {
                 if (!reading && g.slot[r].asks >= 0) normalise(x, last_.data(), &g.ends[size_t(g.slot[r].asks) * size_]);
@@ -426,7 +494,7 @@ class Fast {
         s.qkv.resize(size_t(kChunk) * wide);
         s.t.resize(s.a.size());
         s.o.resize(s.a.size());
-        s.packed.resize(kai_get_lhs_packed_size_lhs_quant_pack_qai8dxp_f32(kChunk, size_, 4, 4, 1));
+        s.packed.resize(kai_get_lhs_packed_size_lhs_quant_pack_qai8dxp_f32(kChunk, std::max(size_, hidden_), 4, 4, 1));
         for (int i = 0; i < count; i++) normalise(&g.x[size_t(from + i) * size_], layer.before.data(), &s.a[size_t(i) * size_]);
         kai_run_lhs_quant_pack_qai8dxp_f32(count, size_, 4, 4, 1, 0, s.a.data(), size_ * sizeof(float), s.packed.data());
         multiply(s.packed.data(), count, layer.qkv, 0, wide, s.qkv.data(), wide);
@@ -443,7 +511,8 @@ class Fast {
             for (int c = 0; c < size_; c += 4) vst1q_f32(x + c, vaddq_f32(vld1q_f32(x + c), vld1q_f32(o + c)));
             normalise(x, layer.middle.data(), &s.a[size_t(i) * size_]);
         }
-        Npu::to_steps(s.a.data(), &g.in[size_t(from) * size_], size_t(count) * size_, 1 / npu_.in_scale(phase));
+        if (!npu_) feed_forward(layer, count, &g.x[size_t(from) * size_], s);
+        else Npu::to_steps(s.a.data(), &g.in[size_t(from) * size_], size_t(count) * size_, 1 / npu_->in_scale(phase));
     }
 
     std::vector<float> read_word(llama_token word) { return read_words(reads_at_, &word, 1); }
@@ -454,7 +523,8 @@ class Fast {
         const Weight& w = rare ? rare_ : likely_;
         const size_t from = size_t(part) * kWords - (rare ? parts(likely_) * kWords : 0), count = std::min<size_t>(kWords, w.rows - from);
         const std::vector<llama_token>& words = rare ? extra_ : words_;
-        s.scores.resize(size_t(kRows) * kWords);
+        s.scores.resize(size_t(g.asking) * kWords);
+        s.t.resize(std::max(s.t.size(), size_t(g.asking)));
         multiply(g.packed.data(), g.asking, w, from, count, s.scores.data(), kWords);
         for (int i = 0; i < g.asking; i++) {
             const float* mine = &s.scores[size_t(i) * kWords];
@@ -463,7 +533,6 @@ class Fast {
             for (; c + 4 <= count; c += 4) high = vmaxq_f32(high, vld1q_f32(mine + c));
             float top = vmaxvq_f32(high);
             for (; c < count; c++) top = std::max(top, mine[c]);
-            s.t.resize(std::max(s.t.size(), size_t(kRows)));
             s.t[i] = top;
         }
         // Which word it was matters only for the few parts that are better than what was found before.
@@ -471,7 +540,9 @@ class Fast {
         for (int i = 0; i < g.asking; i++) {
             if (s.t[i] < g.top[i]) continue;
             const float* mine = &s.scores[size_t(i) * kWords];
-            const llama_token word = words[from + (std::find(mine, mine + count, s.t[i]) - mine)];
+            const float* best = std::find(mine, mine + count, s.t[i]);
+            if (best == mine + count) continue;
+            const llama_token word = words[from + (best - mine)];
             // On a tie the lower number wins, as it does when every word is scored.
             if (s.t[i] > g.top[i] || word < g.word[i]) { g.top[i] = s.t[i]; g.word[i] = word; }
         }
@@ -488,6 +559,7 @@ class Fast {
         for (int n = 0; same_ > 0 && n < layers_; n++) {
             const float16_t* from = memory(g, n, -1);
             float16_t* to = memory(g, n, s);
+            if (from == to) break;
             for (int set = 0; set < kv_heads_; set++, from += size_t(room_) * 128, to += size_t(room_) * 128) {
                 std::memcpy(to, from, size_t(same_ + 7) / 8 * 1024);
                 std::memcpy(to + size_t(room_) * 64, from + size_t(room_) * 64, size_t(same_) * 128);
@@ -500,7 +572,7 @@ class Fast {
 
     void begin(Group& g) {
         g.asked.clear();
-        for (int s = 0; s < kRows; s++) {
+        for (int s = 0; s < capacity_; s++) {
             Slot& slot = g.slot[s];
             slot.asks = -1;
             if (slot.row < 0) continue;
@@ -523,7 +595,7 @@ class Fast {
 
     // Called by the core that finished the last part, while it holds the lock.
     void advance(Group& g) {
-        if (g.state == kCpu && g.phase < layers_) {
+        if (npu_ && g.state == kCpu && g.phase < layers_) {
             g.state = kNpu;
             g.order = order_++;
             npu_wakes_.notify_one();
@@ -542,7 +614,7 @@ class Fast {
             }
         }
         steps++;
-        for (int s = 0; s < kRows; s++) {
+        for (int s = 0; s < capacity_; s++) {
             Slot& slot = g.slot[s];
             if (slot.row < 0) continue;
             Row& row = (*rows_)[slot.row];
@@ -565,12 +637,16 @@ class Fast {
         if (g.busy > 0) begin(g);
         else {
             g.state = kEnded;
-            if (--active_ == 0) npu_wakes_.notify_one();
+            if (--active_ == 0 && npu_) npu_wakes_.notify_one();
         }
         cores_wake_.notify_all();
     }
 
-    bool over() const { return active_ == 0 || failed_ || stop_->load(); }
+    bool stopped() const {
+        return stop_->load() || (deadline_ != tune::Clock::time_point::max() && tune::Clock::now() >= deadline_);
+    }
+
+    bool over() const { return active_ == 0 || failed_ || stopped(); }
 
     void work(int thread) {
         Scratch scratch;
@@ -597,9 +673,16 @@ class Fast {
             const bool scoring = mine->state == kScore;
             l.unlock();
             if (scoring) score(*mine, part, scratch);
-            else between(*mine, phase, part * kChunk, std::min((part + 1) * kChunk, slots_), scratch);
+            else {
+                const int from = part * kChunk, to = std::min(from + kChunk, slots_);
+                if (npu_) between(*mine, phase, from, to, scratch);
+                else {
+                    for (int n = 0; n <= layers_ && !failed_ && !stopped(); n++) between(*mine, n, from, to, scratch);
+                }
+            }
             l.lock();
             if (scoring) score_seconds += std::chrono::duration<double>(clock::now() - start).count();
+            if (failed_ || (!npu_ && stopped())) { cores_wake_.notify_all(); npu_wakes_.notify_all(); return; }
             if (++mine->finished == mine->total) advance(*mine);
         }
     }
@@ -622,7 +705,7 @@ class Fast {
             }
             l.unlock();
             const auto start = std::chrono::steady_clock::now();
-            const bool ok = npu_.compute(mine->phase, mine->in.data(), mine->out.data());
+            const bool ok = npu_->compute(mine->phase, mine->in.data(), mine->out.data());
             l.lock();
             npu_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             if (!ok) failed_ = true;
@@ -632,22 +715,23 @@ class Fast {
         }
     }
 
-    // The start that all rows share, one thread, up to kRows words at once.
+    // The start that all rows share, one thread, one group at a time.
     bool read_same() {
         Group& g = *groups_[0];
         Scratch scratch;
-        for (int from = 0; from < same_; from += kRows) {
-            const int count = std::min(kRows, same_ - from);
-            for (int s = 0; s < kRows; s++) {
+        for (int from = 0; from < same_; from += capacity_) {
+            const int count = std::min(capacity_, same_ - from);
+            for (int s = 0; s < capacity_; s++) {
                 g.slot[s].row = s < count ? 0 : -1;
                 g.slot[s].at = from + s;
                 g.slot[s].next = s < count ? (*rows_)[0].prompt[from + s] : 0;
                 g.slot[s].asks = -1;
             }
             for (int phase = 0; phase < layers_; phase++) {
-                if (stop_->load()) return false;
+                if (stopped()) return false;
                 for (int r = 0; r < count; r += kChunk) between(g, phase, r, std::min(r + kChunk, count), scratch, true);
-                if (!npu_.compute(phase, g.in.data(), g.out.data())) { failed_ = true; return false; }
+                if (failed_) return false;
+                if (npu_ && !npu_->compute(phase, g.in.data(), g.out.data())) { failed_ = true; return false; }
             }
         }
         return true;
@@ -661,14 +745,16 @@ class Fast {
         return sched_setaffinity(0, sizeof(set), &set) == 0;
     }
 
-    Npu& npu_;
+    Npu* npu_;
+    int capacity_ = 0;
+    tune::Clock::time_point deadline_;
     const llama_vocab* vocab_;
     std::vector<int> cores_;
     std::FILE* file_ = nullptr;
     gguf_context* info_ = nullptr;
     ggml_context* names_ = nullptr;
     uint64_t words_at_ = 0, reads_at_ = 0;
-    int size_ = 0, kv_heads_ = 0, layers_ = 0, shared_ = 0, head_ = 0;
+    int size_ = 0, hidden_ = 0, kv_heads_ = 0, layers_ = 0;
     float eps_ = 0;
     double base_ = 0;
     std::vector<Layer> layer_;
@@ -680,7 +766,7 @@ class Fast {
     const std::atomic<bool>* stop_ = nullptr;
     int max_tokens_ = 0, waiting_ = 0, same_ = 0, room_ = 0, slots_ = 0, active_ = 0;
     long order_ = 0;
-    bool failed_ = false;
+    std::atomic<bool> failed_{false};
     mutable std::vector<float16_t> first_;
     std::vector<std::unique_ptr<Group>> groups_;
     std::mutex lock_, best_;

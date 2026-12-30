@@ -22,7 +22,7 @@ int main(int argc, char** argv) {
     if (std::getenv("EKIDO_GROUPS")) groups = atoi(std::getenv("EKIDO_GROUPS"));
     if (argc > 3 && !strcmp(argv[3], "every")) loaded->scorer.reset();
     std::cerr << (loaded->scorer || loaded->fast ? "likely words" : "every word") << ": ";
-    std::cerr << "opened in " << std::chrono::duration<double>(std::chrono::steady_clock::now() - opening).count() << " s, " << (loaded->npu ? (loaded->npu->restored ? "NPU (saved)" : "NPU") : "CPU only") << "\n";
+    std::cerr << "opened in " << std::chrono::duration<double>(std::chrono::steady_clock::now() - opening).count() << " s, " << (loaded->npu ? (loaded->npu->restored ? "NPU (saved)" : "NPU") : loaded->fast ? "Fast CPU" : "CPU only") << "\n";
     std::vector<Row> rows;
     std::map<std::string, double> times;
     if (std::getenv("EKIDO_STEPS")) step_times = &times;

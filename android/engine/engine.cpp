@@ -32,7 +32,6 @@ void report(const char* format, T... values) {
     __android_log_print(ANDROID_LOG_INFO, "ekido-engine", format, values...);
     if (std::getenv("EKIDO_TIMES")) { std::fprintf(stderr, format, values...); std::fputc('\n', stderr); }
 }
-constexpr int kMaxContext = 16384;
 constexpr int kThreads = tune::kDefault.threads;
 int groups = 2;  // of rows, with the NPU: one is on the CPU while another is on the NPU
 
@@ -86,7 +85,7 @@ struct Loaded {
     ggml_threadpool* threads = nullptr;
     std::unique_ptr<Scorer> scorer;  // null: score every word
     std::unique_ptr<Npu> npu;        // null: the CPU does everything
-    std::unique_ptr<Fast> fast;      // with the NPU: does all the work, and `model` only knows the words
+    std::unique_ptr<Fast> fast;      // does all the work, and `model` only knows the words
     tune::Setting setting = tune::kDefault;
     std::vector<int> core_of;
     tune::Clock::time_point deadline = tune::Clock::time_point::max();
@@ -226,14 +225,16 @@ bool answer(const Loaded& loaded, Row* rows, int count, int max_tokens) {
     return ok;
 }
 
-bool answer_on_npu(const Loaded& loaded, std::vector<Row>& rows, int max_tokens) {
+bool answer_fast(const Loaded& loaded, std::vector<Row>& rows, int max_tokens) {
+    if (rows.empty()) return true;
     const auto start = ggml_time_us();
-    const bool ok = loaded.fast->answer(rows, max_tokens, stop_now, groups);
+    const bool ok = loaded.fast->answer(rows, max_tokens, stop_now, groups, loaded.deadline);
     const double seconds = (ggml_time_us() - start) / 1e6;
     int tokens = 0;
     for (const Row& row : rows) tokens += row.tokens;
+    const double percent = 100.0 / loaded.setting.threads;
     report("[%d rows, %d steps: %.1f s, %.0f tokens/s; NPU %.1f s; cores: %.0f%% waiting, %.0f%% choosing words]", int(rows.size()), loaded.fast->steps, seconds, tokens / seconds,
-           loaded.fast->npu_seconds, 25 * loaded.fast->wait_seconds / seconds, 25 * loaded.fast->score_seconds / seconds);
+           loaded.fast->npu_seconds, percent * loaded.fast->wait_seconds / seconds, percent * loaded.fast->score_seconds / seconds);
     return ok;
 }
 
@@ -250,7 +251,7 @@ bool run_rows(const Loaded& loaded, const std::vector<std::string>& prompts, int
         if (size <= 0) return false;
         rows[i].prompt.resize(size);
     }
-    if (loaded.fast) return answer_on_npu(loaded, rows, max_tokens);
+    if (loaded.fast) return answer_fast(loaded, rows, max_tokens);
     for (int from = 0; from < count;) {
         if (loaded.stopped()) return false;
         int n = 0, words = 0;
@@ -266,7 +267,13 @@ bool run_rows(const Loaded& loaded, const std::vector<std::string>& prompts, int
 }
 
 bool configure(Loaded& loaded, const char* path, const std::vector<tune::Core>& cores, tune::Setting setting) {
-    if (!loaded.threads || loaded.setting.threads != setting.threads) {
+    if (loaded.fast) {
+        std::vector<int> chosen(setting.threads, -1);
+        if (cores.size() >= chosen.size()) {
+            for (int i = 0; i < setting.threads; i++) chosen[i] = cores[i].id;
+        }
+        if (!loaded.fast->configure(chosen, setting.rows)) return false;
+    } else if (!loaded.threads || loaded.setting.threads != setting.threads) {
         auto params = ggml_threadpool_params_default(setting.threads);
         std::vector<int> chosen, core_of(setting.threads, -1);
         for (auto core : cores) chosen.push_back(core.id);
@@ -287,9 +294,10 @@ bool configure(Loaded& loaded, const char* path, const std::vector<tune::Core>& 
 }
 
 tune::Setting choose(Loaded& loaded, const char* path, const std::vector<tune::Core>& cores, bool tune) {
-    const std::string file = std::string(path) + ".setting";
+    const std::string file = std::string(path) + (loaded.fast ? ".fast.setting" : ".setting");
     tune::Setting setting;
     if (tune::read(file, cores, setting)) return setting;
+    if (loaded.fast && !tune && tune::read(std::string(path) + ".setting", cores, setting)) return setting;
     const int count = static_cast<int>(cores.size());
     if (!tune || count < 2 || stop_now) return tune::baseline(count);
 
@@ -350,18 +358,28 @@ Loaded* open_model(const char* path, const char* saved, bool tune) {
             llama_model_params only = llama_model_default_params();
             only.vocab_only = true;
             llama_model* model = llama_model_load_from_file(path, only);
-            std::unique_ptr<Fast> fast = model ? Fast::open(path, model, *npu, core_of) : nullptr;
-            if (fast) return new Loaded{model, nullptr, nullptr, std::move(npu), std::move(fast)};
+            std::unique_ptr<Fast> fast = model ? Fast::open(path, model, npu.get()) : nullptr;
+            if (fast && fast->configure(core_of, Npu::kRows)) return new Loaded{model, nullptr, nullptr, std::move(npu), std::move(fast), tune::kDefault, {}};
             if (model) llama_model_free(model);
         }
     }
-    llama_model* model = llama_model_load_from_file(path, llama_model_default_params());
-    if (model == nullptr) return nullptr;
     auto loaded = std::make_unique<Loaded>();
-    loaded->model = model;
+    // Keep Fast on the CPU opt-in until we have measured it on phones.
+    const char* fast_cpu = std::getenv("EKIDO_FAST_CPU");
+    if (fast_cpu && std::strcmp(fast_cpu, "1") == 0) {
+        llama_model_params only = llama_model_default_params();
+        only.vocab_only = true;
+        if (llama_model* model = llama_model_load_from_file(path, only)) {
+            loaded->fast = Fast::open(path, model, nullptr);
+            if (loaded->fast) loaded->model = model;
+            else llama_model_free(model);
+        }
+    }
+    if (!loaded->model) loaded->model = llama_model_load_from_file(path, llama_model_default_params());
+    if (!loaded->model) return nullptr;
     const auto setting = choose(*loaded, path, cores, tune);
     if (!configure(*loaded, path, cores, setting) && !configure(*loaded, path, cores, tune::baseline(static_cast<int>(cores.size())))) {
-        llama_model_free(model);
+        llama_model_free(loaded->model);
         return nullptr;
     }
     return loaded.release();
@@ -414,7 +432,7 @@ JNIEXPORT jboolean JNICALL Java_xyz_ekido_app_Engine_npu(JNIEnv*, jclass, jlong 
 
 JNIEXPORT void JNICALL Java_xyz_ekido_app_Engine_stop(JNIEnv*, jclass, jboolean stop) { stop_now = stop; }
 
-// How many tokens the running call has written so far. It may be asked from another thread, but not after the model is freed. 0 on the CPU alone.
+// How many tokens the running call has written so far. It may be asked from another thread, but not after the model is freed. 0 with llama.cpp.
 JNIEXPORT jint JNICALL Java_xyz_ekido_app_Engine_written(JNIEnv*, jclass, jlong handle) {
     const auto* loaded = reinterpret_cast<Loaded*>(handle);
     return loaded->fast ? loaded->fast->written.load(std::memory_order_relaxed) : 0;
