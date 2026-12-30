@@ -65,7 +65,7 @@ stops and releases the piece. The server also refuses a lease when the reported 
 
 ## A PC
 
-A Windows PC uses the same routes and joins with `"platform": "windows"`.
+A Windows PC or a Mac uses the same routes and joins with `"platform": "windows"` or `"platform": "mac"`.
 
 - **A desktop has no battery.** It sends `"condition": {"charging": true, "unmetered": true}` and leaves the two battery readings out. A laptop sends all
   four, and works only while plugged in. A phone that leaves them out gets 422.

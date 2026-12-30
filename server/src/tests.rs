@@ -668,16 +668,23 @@ async fn a_pc_without_a_battery_works_and_a_phone_that_hides_its_battery_does_no
         .await;
     assert_eq!((status, &answer["error"]), (422, &json!("REQUEST_INVALID")));
 
-    let mut pc = Phone {
-        key: Identity::create().unwrap(),
-        id: String::new(),
-    };
-    let invite = ours(&app, "POST", "/internal/invites", Value::Null).await.1;
-    let joined = pc
-        .join_as(&app, invite["invite"].as_str().unwrap(), "windows")
-        .await;
-    assert_eq!(joined.0, 201);
-    assert_eq!(pc.call(&app, "POST", "/v1/work/lease", ask).await.0, 200);
+    for platform in ["windows", "mac"] {
+        let mut pc = Phone {
+            key: Identity::create().unwrap(),
+            id: String::new(),
+        };
+        let invite = ours(&app, "POST", "/internal/invites", Value::Null).await.1;
+        let joined = pc
+            .join_as(&app, invite["invite"].as_str().unwrap(), platform)
+            .await;
+        assert_eq!(joined.0, 201);
+        let (status, _) = pc.call(&app, "POST", "/v1/work/lease", ask.clone()).await;
+        assert_eq!(
+            status,
+            if platform == "windows" { 200 } else { 204 },
+            "one piece, for the first"
+        );
+    }
 }
 
 #[actix_web::test]
