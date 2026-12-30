@@ -9,12 +9,13 @@ mod bulk;
 mod mac;
 mod platform;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use bulk::{BulkClient, DeviceMeta, EngineAbort, LeaseOutcome};
-use ekido_devices_core::messages::{Condition, PieceResult, ReleaseReason};
+use bulk::{ActiveEngine, BulkClient, DeviceMeta, EngineAbort, LeaseDeadline, LeaseOutcome, ReleaseOutcome, SubmitOutcome};
+use ekido_devices_core::messages::{Condition, Piece, PieceResult, ReleaseReason};
+use ekido_devices_core::signing::Identity;
 
 const USAGE: &str = "usage: ekido-mac join <invite code> | work | earned\n\
   EKIDO_ENGINE_BIN     the built ekido-engine (needed for `work`)\n\
@@ -48,7 +49,7 @@ fn data_dir() -> Result<PathBuf, String> {
 fn client() -> Result<(PathBuf, DeviceMeta, BulkClient), String> {
     let dir = data_dir()?;
     let meta = DeviceMeta::load(&dir).ok_or("This Mac hasn't joined yet. Run: ekido-mac join <invite code>")?;
-    let client = BulkClient::new(meta.server_url.clone(), bulk::load_or_create_identity(&dir)?)?;
+    let client = BulkClient::new(meta.server_url.clone(), bulk::load_identity(&dir)?)?;
     Ok((dir, meta, client))
 }
 
@@ -58,7 +59,7 @@ fn join(invite: &str) -> Result<(), String> {
         return Err("This Mac has already joined.".to_string());
     }
     let url = bulk::server_url();
-    let device_id = mac::join(&url, &bulk::load_or_create_identity(&dir)?, invite)?;
+    let device_id = mac::join(&url, &identity(&dir)?, invite)?;
     DeviceMeta { device_id, server_url: url }.save(&dir)?;
     println!("Joined. Run: ekido-mac work");
     Ok(())
@@ -72,13 +73,9 @@ fn earned() -> Result<(), String> {
     Ok(())
 }
 
-/// Why a piece in hand has to be given back, if it does.
-fn stop_reason(condition: &Condition) -> Option<ReleaseReason> {
-    if !condition.charging {
-        Some(ReleaseReason::Unplugged)
-    } else {
-        (!condition.may_work()).then_some(ReleaseReason::Warm)
-    }
+/// The key kept from an earlier try, or a new one. A key that is there but can't be opened is never replaced.
+fn identity(dir: &Path) -> Result<Identity, String> {
+    if dir.join("device-key.bin").exists() { bulk::load_identity(dir) } else { bulk::create_new_identity(dir) }
 }
 
 /// Asks for a piece, answers it, sends it, and goes on until stopped with Ctrl-C. A piece left behind goes to another device after its deadline.
@@ -87,39 +84,90 @@ fn work() -> Result<(), String> {
     let engine = std::env::var_os("EKIDO_ENGINE_BIN").map(PathBuf::from).filter(|p| p.is_file()).ok_or("Set EKIDO_ENGINE_BIN to the built ekido-engine.")?;
     let mut wait = 0;
     loop {
-        let condition = mac::condition();
-        if !condition.may_work() {
-            println!("{}", if condition.charging { "Too warm: waiting to cool down." } else { "Unplugged: waiting for power." });
-            std::thread::sleep(Duration::from_secs(30));
-            continue;
-        }
+        let condition = match mac::condition() {
+            Ok(condition) => condition,
+            Err((why, _)) => {
+                println!("{why}");
+                pause(30);
+                continue;
+            }
+        };
         match client.lease(&meta.device_id, condition, bulk::list_cached_models(&dir), Vec::new())? {
             LeaseOutcome::Empty => {
                 wait = bulk::next_backoff_secs(wait);
                 println!("Nothing to do. Asking again in {wait} s.");
-                std::thread::sleep(Duration::from_secs(wait));
+                pause(wait);
             }
-            LeaseOutcome::RetryAfter(seconds) => std::thread::sleep(Duration::from_secs(seconds)),
+            LeaseOutcome::RetryAfter(seconds) => pause(seconds),
             LeaseOutcome::NotAllowed(why) => return Err(why),
             LeaseOutcome::Piece(piece) => {
                 wait = 0;
                 println!("{}: {} rows", piece.label, piece.rows.len());
-                let answered = bulk::ensure_verified_model(&dir, &piece.model).map_err(EngineAbort::Failed).and_then(|model| {
-                    bulk::run_engine(&engine, &model, &piece, || stop_reason(&mac::condition()))
-                });
-                match answered {
-                    Ok((answers, milliseconds)) => {
-                        let result = PieceResult { lease: piece.lease, answers, milliseconds, condition: mac::condition() };
-                        client.submit_result(&meta.device_id, &piece.piece_id, &result)?;
-                        println!("Sent, after {:.1} s.", milliseconds as f64 / 1000.0);
-                    }
-                    Err(EngineAbort::Released(reason)) => client.release_piece(&meta.device_id, &piece.piece_id, piece.lease, reason)?,
-                    Err(EngineAbort::Failed(why)) => {
-                        client.release_piece(&meta.device_id, &piece.piece_id, piece.lease, ReleaseReason::Error)?;
-                        return Err(why);
-                    }
-                }
+                answer(&dir, &meta, &client, &engine, piece)?;
             }
         }
     }
+}
+
+/// Whether the piece in hand has to be given back. `bulk.rs` asks after every block of the model it reads, and looking at the battery
+/// starts two programs, so an answer is kept for two seconds.
+fn stop_check() -> impl FnMut() -> Option<ReleaseReason> {
+    let mut last: Option<(Instant, Option<ReleaseReason>)> = None;
+    move || match last {
+        Some((at, reason)) if at.elapsed() < Duration::from_secs(2) => reason,
+        _ => {
+            let reason = mac::condition().err().map(|(_, reason)| reason);
+            last = Some((Instant::now(), reason));
+            reason
+        }
+    }
+}
+
+/// Answers one piece and sends it, or gives it back.
+fn answer(dir: &Path, meta: &DeviceMeta, client: &BulkClient, engine: &Path, piece: Piece) -> Result<(), String> {
+    let deadline = LeaseDeadline::from_now(piece.deadline_seconds);
+    let mut stop = stop_check();
+    let answered = bulk::ensure_verified_model(dir, &piece.model, &deadline, &mut stop)
+        .and_then(|model| bulk::run_engine(engine, &model, &piece, &deadline, &ActiveEngine::default(), &mut stop));
+    let give_back = |reason| match client.release_piece(&meta.device_id, &piece.piece_id, piece.lease, reason) {
+        ReleaseOutcome::Failed(why) => eprintln!("Could not give the piece back: {why}"),
+        ReleaseOutcome::Done | ReleaseOutcome::RetryAfter(_) => {}
+    };
+    match answered {
+        Ok((answers, milliseconds)) => {
+            // Unplugged just after the last row: the answers are done, so they are still sent.
+            let condition = mac::condition().unwrap_or(Condition { charging: true, unmetered: true, battery_percent: None, battery_temp_dc: None });
+            send(client, &meta.device_id, &piece.piece_id, &PieceResult { lease: piece.lease, answers, milliseconds, condition }, &deadline);
+        }
+        Err(EngineAbort::Released(reason)) => give_back(reason),
+        Err(EngineAbort::Failed(why)) => {
+            give_back(ReleaseReason::Error);
+            return Err(why);
+        }
+    }
+    Ok(())
+}
+
+/// Tries again until the server takes the answers or the piece's time is over.
+fn send(client: &BulkClient, device_id: &str, piece_id: &str, result: &PieceResult, deadline: &LeaseDeadline) {
+    let mut backoff = 0;
+    while !deadline.is_expired() {
+        let wait = match client.submit_result(device_id, piece_id, result) {
+            SubmitOutcome::Accepted => return println!("Sent, after {:.1} s.", result.milliseconds as f64 / 1000.0),
+            SubmitOutcome::Expired => return println!("Too late: the piece went to another device."),
+            SubmitOutcome::Rejected(why) => return eprintln!("The server refused the answers: {why}"),
+            SubmitOutcome::RetryAfter(seconds) => seconds,
+            SubmitOutcome::Retryable(why) => {
+                eprintln!("{why}");
+                backoff = bulk::next_backoff_secs(backoff);
+                backoff
+            }
+        };
+        pause(wait.min(deadline.remaining().as_secs()).max(1));
+    }
+    println!("Too late: the answers could not be sent in time.");
+}
+
+fn pause(seconds: u64) {
+    std::thread::sleep(Duration::from_secs(seconds));
 }

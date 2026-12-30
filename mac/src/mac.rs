@@ -3,7 +3,7 @@
 use std::process::Command;
 use std::time::Duration;
 
-use ekido_devices_core::messages::{Condition, Join, Joined, Platform};
+use ekido_devices_core::messages::{Condition, Join, Joined, Platform, ReleaseReason};
 use ekido_devices_core::signing::{HEADER_DEVICE, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIME, Identity};
 
 use crate::bulk;
@@ -37,17 +37,41 @@ pub fn join(server: &str, identity: &Identity, invite: &str) -> Result<String, S
     }
 }
 
-/// A MacBook is a laptop: it says when it is unplugged and how full it is (`A PC` in devices-v1.md). A desktop Mac has no battery.
-pub fn condition() -> Condition {
-    let mut condition = read_condition(&output("/usr/bin/pmset", &["-g", "batt"]));
-    if condition.battery_percent.is_some() {
-        condition.battery_temp_dc = read_temperature(&output("/usr/sbin/ioreg", &["-r", "-n", "AppleSmartBattery"]));
-    }
-    condition
+/// Why the Mac may not work right now, in the words and the reason `bulk.rs` uses.
+pub type Blocked = (&'static str, ReleaseReason);
+
+/// A MacBook is a laptop: it works only while plugged in and not too warm (`A PC` in devices-v1.md). A desktop Mac has no battery.
+pub fn condition() -> Result<Condition, Blocked> {
+    let power = output("/usr/bin/pmset", &["-g", "batt"]);
+    let temperature = if power.contains("InternalBattery") { read_temperature(&output("/usr/sbin/ioreg", &["-r", "-n", "AppleSmartBattery"])) } else { None };
+    read_condition(&power, temperature)
 }
 
 fn output(program: &str, args: &[&str]) -> String {
     Command::new(program).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+}
+
+fn read_condition(pmset: &str, temperature: Option<i32>) -> Result<Condition, Blocked> {
+    let percent = pmset.lines().find(|line| line.contains("InternalBattery")).and_then(|line| {
+        let before = &line[..line.find('%')?];
+        before.rsplit(|c: char| !c.is_ascii_digit()).next()?.parse::<u8>().ok()
+    });
+    // The numbers bulk.rs takes are Windows': line 0 is on battery, 1 is plugged in; flag 128 is no battery, 255 is unknown.
+    let line = if pmset.contains("'AC Power'") { 1 } else if pmset.contains("'Battery Power'") { 0 } else { 255 };
+    let flag = match percent {
+        Some(_) => 0,
+        None if line == 1 => 128,
+        None => 255,
+    };
+    // macOS has no simple answer for a metered network, so it counts as unmetered.
+    let mut condition = bulk::condition_from_power_and_network(line, flag, percent.unwrap_or(255), Some(true))?;
+    if condition.battery_percent.is_some() {
+        condition.battery_temp_dc = temperature;
+    }
+    if !condition.may_work() {
+        return Err(("Paused — too warm", ReleaseReason::Warm));
+    }
+    Ok(condition)
 }
 
 /// The battery's `Temperature` is in hundredths of a degree; the service takes tenths.
@@ -56,28 +80,32 @@ fn read_temperature(ioreg: &str) -> Option<i32> {
     value.parse::<i32>().ok().map(|hundredths| hundredths / 10)
 }
 
-fn read_condition(pmset: &str) -> Condition {
-    let percent = pmset.lines().find(|line| line.contains("InternalBattery")).and_then(|line| {
-        let before = &line[..line.find('%')?];
-        before.rsplit(|c: char| !c.is_ascii_digit()).next()?.parse::<u8>().ok()
-    });
-    // The numbers bulk.rs takes are Windows': 0 is on battery, 1 is plugged in, flag 128 is no battery.
-    let plugged = u8::from(!pmset.contains("'Battery Power'"));
-    match percent {
-        Some(percent) => bulk::condition_from_power_status(plugged, 0, percent),
-        None => bulk::condition_from_power_status(plugged, 128, 255),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const PLUGGED: &str = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t100%; charged\n";
+
     #[test]
-    fn a_macbook_on_battery_is_not_charging() {
-        let condition = read_condition("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t64%; discharging; 3:10 remaining\n");
-        assert!(!condition.charging);
-        assert_eq!(condition.battery_percent, Some(64));
+    fn a_macbook_on_battery_may_not_work() {
+        let battery = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t64%; discharging; 3:10 remaining\n";
+        assert_eq!(read_condition(battery, Some(300)).unwrap_err().1, ReleaseReason::Unplugged);
+    }
+
+    #[test]
+    fn a_plugged_in_macbook_and_a_desktop_mac() {
+        let laptop = read_condition(PLUGGED, Some(298)).unwrap();
+        assert!(laptop.charging);
+        assert_eq!((laptop.battery_percent, laptop.battery_temp_dc), (Some(100), Some(298)));
+        let desktop = read_condition("Now drawing from 'AC Power'\n", None).unwrap();
+        assert!(desktop.charging);
+        assert_eq!(desktop.battery_percent, None);
+    }
+
+    #[test]
+    fn a_warm_macbook_and_unknown_power_may_not_work() {
+        assert_eq!(read_condition(PLUGGED, Some(400)).unwrap_err().1, ReleaseReason::Warm);
+        assert!(read_condition("", None).is_err());
     }
 
     #[test]
@@ -85,15 +113,5 @@ mod tests {
         let ioreg = "      \"VirtualTemperature\" = 2509\n      \"Temperature\" = 2983\n";
         assert_eq!(read_temperature(ioreg), Some(298));
         assert_eq!(read_temperature(""), None);
-    }
-
-    #[test]
-    fn a_plugged_in_macbook_and_a_desktop_mac() {
-        let laptop = read_condition("Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t100%; charged\n");
-        assert!(laptop.charging);
-        assert_eq!(laptop.battery_percent, Some(100));
-        let desktop = read_condition("Now drawing from 'AC Power'\n");
-        assert!(desktop.charging);
-        assert_eq!(desktop.battery_percent, None);
     }
 }

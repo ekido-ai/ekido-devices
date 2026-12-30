@@ -15,4 +15,5 @@ ekido-devices-core = { path = "../core" }
 security-framework = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10" # bulk.rs uses it
 ureq = { version = "2", features = ["json"] }
