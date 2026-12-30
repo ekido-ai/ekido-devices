@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 OUT=assets/fonts/satoshi.ttf
 SUM=02ad131926aa46d282b6af73ad2bcaecb0ec6ef3b830a2f08dcabef44f1140ff
-right() { echo "$SUM  $OUT" | sha256sum -c --status 2>/dev/null; }
+right() { echo "$SUM  $OUT" | shasum -a 256 -c --status 2>/dev/null; } # a Mac's sha256sum has no --status
 if right; then exit 0; fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
