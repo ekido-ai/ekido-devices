@@ -51,6 +51,7 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
                 .app_data(web::PayloadConfig::new(MAX_ROWS * MAX_PROMPT_BYTES))
                 .route("/invites", web::post().to(invite))
                 .route("/devices", web::get().to(devices))
+                .route("/devices/{id}", web::get().to(one_device))
                 .route("/devices/{id}/block", web::post().to(block))
                 .route("/runs", web::post().to(add_run))
                 .route("/runs/{id}", web::get().to(run))
@@ -268,6 +269,11 @@ async fn invite(req: HttpRequest, state: web::Data<State>) -> Answer {
 async fn devices(req: HttpRequest, state: web::Data<State>) -> Answer {
     internal(&req, &state)?;
     Ok(HttpResponse::Ok().json(serde_json::json!({"devices": state.store.devices().await?})))
+}
+
+async fn one_device(req: HttpRequest, id: web::Path<Uuid>, state: web::Data<State>) -> Answer {
+    internal(&req, &state)?;
+    Ok(HttpResponse::Ok().json(state.store.one(*id).await?))
 }
 
 async fn block(req: HttpRequest, id: web::Path<Uuid>, state: web::Data<State>) -> Answer {

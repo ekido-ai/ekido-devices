@@ -7,6 +7,7 @@ to the outside. Every call carries `X-Internal-Token`. A wrong or missing token 
 |---|---|---|
 | `POST /internal/invites` | | 201 `{"invite", "expires_in_hours"}`. Shown once: only its hash is kept |
 | `GET /internal/devices` | | 200 `{"devices": [...]}`: each phone, when it was last seen, rows accepted and copies rejected |
+| `GET /internal/devices/{id}` | | 200 `{"public_key", "platform", "hardware", "blocked", "seconds_since_seen", "earned"}`, where `earned` is what the device itself gets from `/v1/devices/me` |
 | `POST /internal/devices/{id}/block` | | 204. Its open work goes to others at once |
 | `POST /internal/runs` | `run_id`, `label`, `model`, `max_tokens`, `prompts` | 200, the run. Sending the same `run_id` twice gives one run |
 | `GET /internal/runs/{id}` | | 200 `{"run_id", "status", "rows_total", "rows_done", "error"}` |

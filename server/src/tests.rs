@@ -626,6 +626,32 @@ async fn a_warm_or_unplugged_phone_gets_nothing_and_a_released_piece_moves_on() 
 }
 
 #[actix_web::test]
+async fn the_platform_sees_one_device_its_key_and_what_it_earned() {
+    let (app, store) = service!();
+    start(&app, &store, 5, 1).await;
+    let phone = Phone::join(&app).await;
+    let (_, piece) = phone.lease(&app).await;
+    assert_eq!(phone.answer(&app, &piece, None).await.0, 200);
+    let path = format!("/internal/devices/{}", phone.id);
+    let (status, seen) = ours(&app, "GET", &path, Value::Null).await;
+    assert_eq!(
+        (status, &seen["public_key"]),
+        (200, &json!(phone.key.public_key()))
+    );
+    assert_eq!(
+        (&seen["platform"], &seen["blocked"]),
+        (&json!("android"), &json!(false))
+    );
+    let me = phone
+        .call(&app, "GET", "/v1/devices/me", Value::Null)
+        .await
+        .1;
+    assert_eq!(seen["earned"], me);
+    let nobody = format!("/internal/devices/{}", Uuid::new_v4());
+    assert_eq!(ours(&app, "GET", &nobody, Value::Null).await.0, 404);
+}
+
+#[actix_web::test]
 async fn a_pc_without_a_battery_works_and_a_phone_that_hides_its_battery_does_not() {
     let (app, store) = service!();
     start(&app, &store, 5, 1).await;

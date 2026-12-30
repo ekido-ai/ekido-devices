@@ -63,6 +63,17 @@ pub struct DeviceView {
     pub copies_rejected: i64,
 }
 
+/// One device for its owner's page. The Platform checks with `public_key` that the device itself said whose it is.
+#[derive(Debug, Serialize)]
+pub struct OneDevice {
+    pub public_key: String,
+    pub platform: String,
+    pub hardware: String,
+    pub blocked: bool,
+    pub seconds_since_seen: i64,
+    pub earned: Me,
+}
+
 /// What the Coordinator needs to put a finished run on the chain, and what anyone needs to check it again.
 #[derive(Debug, Serialize)]
 pub struct RunProof {
@@ -258,6 +269,20 @@ impl Store {
                 copies_rejected: r.get(7),
             })
             .collect())
+    }
+
+    pub async fn one(&self, device: Uuid) -> Result<OneDevice> {
+        let sql = "SELECT public_key, platform, hardware, blocked, extract(epoch FROM now() - seen_at)::bigint FROM devices WHERE id = $1";
+        let row = self.pool.get().await?.query_opt(sql, &[&device]).await?;
+        let row = row.ok_or_else(ApiError::not_found)?;
+        Ok(OneDevice {
+            public_key: row.get(0),
+            platform: row.get(1),
+            hardware: row.get(2),
+            blocked: row.get(3),
+            seconds_since_seen: row.get(4),
+            earned: self.me(device).await?,
+        })
     }
 
     /// Work it holds goes to others at once. What was accepted before stays accepted.
