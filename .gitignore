@@ -19,3 +19,4 @@ node_modules/
 *.keystore
 __pycache__/
 /android/app/src/main/res/font/satoshi.ttf
+/ios/**/xcuserdata
