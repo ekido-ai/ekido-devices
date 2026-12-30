@@ -14,7 +14,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use bulk::{BulkClient, DeviceMeta, EngineAbort, LeaseOutcome};
-use ekido_devices_core::messages::{PieceResult, ReleaseReason};
+use ekido_devices_core::messages::{Condition, PieceResult, ReleaseReason};
 
 const USAGE: &str = "usage: ekido-mac join <invite code> | work | earned\n\
   EKIDO_ENGINE_BIN     the built ekido-engine (needed for `work`)\n\
@@ -72,6 +72,15 @@ fn earned() -> Result<(), String> {
     Ok(())
 }
 
+/// Why a piece in hand has to be given back, if it does.
+fn stop_reason(condition: &Condition) -> Option<ReleaseReason> {
+    if !condition.charging {
+        Some(ReleaseReason::Unplugged)
+    } else {
+        (!condition.may_work()).then_some(ReleaseReason::Warm)
+    }
+}
+
 /// Asks for a piece, answers it, sends it, and goes on until stopped with Ctrl-C. A piece left behind goes to another device after its deadline.
 fn work() -> Result<(), String> {
     let (dir, meta, client) = client()?;
@@ -79,8 +88,8 @@ fn work() -> Result<(), String> {
     let mut wait = 0;
     loop {
         let condition = mac::condition();
-        if !condition.charging {
-            println!("Unplugged: waiting for power.");
+        if !condition.may_work() {
+            println!("{}", if condition.charging { "Too warm: waiting to cool down." } else { "Unplugged: waiting for power." });
             std::thread::sleep(Duration::from_secs(30));
             continue;
         }
@@ -96,7 +105,7 @@ fn work() -> Result<(), String> {
                 wait = 0;
                 println!("{}: {} rows", piece.label, piece.rows.len());
                 let answered = bulk::ensure_verified_model(&dir, &piece.model).map_err(EngineAbort::Failed).and_then(|model| {
-                    bulk::run_engine(&engine, &model, &piece, || (!mac::condition().charging).then_some(ReleaseReason::Unplugged))
+                    bulk::run_engine(&engine, &model, &piece, || stop_reason(&mac::condition()))
                 });
                 match answered {
                     Ok((answers, milliseconds)) => {

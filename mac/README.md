@@ -20,5 +20,8 @@ Against the stand-in: `node ../fake/phones.mjs prompts.json model.gguf`, then `E
 - Works: tests, the engine builds with Metal, joining the stand-in as `mac`.
 - The engine answers 16 rows on an M2 on battery with Qwen2.5 0.5B Instruct Q4_K_M: 2048 tokens in 51.4 s, model loading included. Every row ran to the
   128-token limit: this is the untrained base model. Whether its answers match what phones give for the same prompts is not checked.
-- Not tried yet: taking a piece and sending answers, the live model, the live service.
+- Against the stand-in, plugged in: join, three pieces of 16 rows taken and sent, and `earned`. Each piece took 2.4 to 2.7 s (208 tokens). The engine
+  answers one row at a time.
+- A MacBook sends all four readings, and waits when unplugged or at 40 °C and above.
+- Not tried yet: the live model, the live service, unplugging or warming up in the middle of a piece.
 - Still to do: the window (start, pause, what it is doing, what it earned), and releasing a piece when the app is quit.

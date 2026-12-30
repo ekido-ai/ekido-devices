@@ -39,8 +39,21 @@ pub fn join(server: &str, identity: &Identity, invite: &str) -> Result<String, S
 
 /// A MacBook is a laptop: it says when it is unplugged and how full it is (`A PC` in devices-v1.md). A desktop Mac has no battery.
 pub fn condition() -> Condition {
-    let text = Command::new("/usr/bin/pmset").args(["-g", "batt"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    read_condition(&text)
+    let mut condition = read_condition(&output("/usr/bin/pmset", &["-g", "batt"]));
+    if condition.battery_percent.is_some() {
+        condition.battery_temp_dc = read_temperature(&output("/usr/sbin/ioreg", &["-r", "-n", "AppleSmartBattery"]));
+    }
+    condition
+}
+
+fn output(program: &str, args: &[&str]) -> String {
+    Command::new(program).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+}
+
+/// The battery's `Temperature` is in hundredths of a degree; the service takes tenths.
+fn read_temperature(ioreg: &str) -> Option<i32> {
+    let value = ioreg.lines().find_map(|line| line.trim().strip_prefix("\"Temperature\" = "))?;
+    value.parse::<i32>().ok().map(|hundredths| hundredths / 10)
 }
 
 fn read_condition(pmset: &str) -> Condition {
@@ -65,6 +78,13 @@ mod tests {
         let condition = read_condition("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t64%; discharging; 3:10 remaining\n");
         assert!(!condition.charging);
         assert_eq!(condition.battery_percent, Some(64));
+    }
+
+    #[test]
+    fn the_battery_temperature_is_in_tenths_of_a_degree() {
+        let ioreg = "      \"VirtualTemperature\" = 2509\n      \"Temperature\" = 2983\n";
+        assert_eq!(read_temperature(ioreg), Some(298));
+        assert_eq!(read_temperature(""), None);
     }
 
     #[test]
