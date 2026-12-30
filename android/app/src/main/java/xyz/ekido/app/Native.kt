@@ -18,9 +18,10 @@ object Engine {
 
     @JvmStatic external fun supported(): Boolean
     /** With [prepared], a file name to keep the prepared form under, it uses the phone's NPU when there is one it knows. */
-    @JvmStatic external fun load(path: String, prepared: String?): Long
+    @JvmStatic external fun load(path: String, prepared: String?, tune: Boolean): Long
     /** How many rows to answer together. */
     @JvmStatic external fun rows(model: Long): Int
+    @JvmStatic external fun npu(model: Long): Boolean
     @JvmStatic external fun run(model: Long, prompts: Array<ByteArray>, maxTokens: Int, tokens: IntArray): Array<ByteArray>?
     /** How many tokens the running call has written. Through [Live.written], which knows whether the model is still open. */
     @JvmStatic external fun written(model: Long): Int

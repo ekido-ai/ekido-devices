@@ -28,7 +28,7 @@ object Ask {
         if (model == 0L) {
             if (!engine.tryAcquire(200, TimeUnit.MILLISECONDS)) return null
             Engine.stop(false)
-            model = Engine.load(path, null)
+            model = Engine.load(path, null, tune = false)
             if (model == 0L) { engine.release(); throw IOException("the model could not be loaded") }
             file = path
             Thread({ while (!closeIfIdle()) Thread.sleep(2_000) }, "ekido-ask-end").start()

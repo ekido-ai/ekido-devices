@@ -15,6 +15,7 @@
 
 #include "ggml-cpu.h"
 #include "llama.h"
+#include "tune.h"
 
 static double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
@@ -103,32 +104,14 @@ static Result measure(llama_model* model, int threads, int rows, int words, bool
     return out;
 }
 
-// The phone's cores, the strongest first. Android's own rating of a core says more than its clock: a slow kind of core can have a high one.
-static std::vector<int> strongest() {
-    std::vector<std::pair<long, int>> cores;
-    for (int cpu = 0; cpu < 16; cpu++) {
-        long rating = 0, hz = 0;
-        const std::string base = "/sys/devices/system/cpu/cpu" + std::to_string(cpu);
-        auto read = [&](const char* name, long& into) {
-            if (FILE* file = std::fopen((base + name).c_str(), "r")) {
-                if (std::fscanf(file, "%ld", &into) != 1) into = 0;
-                std::fclose(file);
-            }
-        };
-        read("/cpu_capacity", rating);
-        read("/cpufreq/cpuinfo_max_freq", hz);
-        if (rating || hz) cores.emplace_back(-(rating * 100'000'000 + hz), cpu), std::printf("core %d: rating %ld, %.2f GHz\n", cpu, rating, hz / 1e6);
-    }
-    std::sort(cores.begin(), cores.end());
-    std::vector<int> found;
-    for (const auto& core : cores) found.push_back(core.second);
-    return found;
-}
-
 static int sweep(const char* path) {
     llama_model* model = llama_model_load_from_file(path, llama_model_default_params());
     if (!model) return std::fprintf(stderr, "can't open the model\n"), 3;
-    const std::vector<int> cores = strongest();
+    auto found = tune::strongest();
+    std::vector<int> cores;
+    for (auto core : found) cores.push_back(core.id);
+    std::sort(found.begin(), found.end(), [](auto a, auto b) { return a.id < b.id; });
+    for (auto core : found) std::printf("core %d: rating %ld, %.2f GHz\n", core.id, core.capacity, core.frequency / 1e6);
     const int most = cores.empty() ? static_cast<int>(std::thread::hardware_concurrency()) : static_cast<int>(cores.size());
     constexpr int kWords = 24;
     std::vector<llama_token> right;

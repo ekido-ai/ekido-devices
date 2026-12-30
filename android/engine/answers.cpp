@@ -17,7 +17,7 @@ int main(int argc, char** argv) {
     llama_backend_init();
     if (argc > 3 && atoi(argv[3]) > 0) Scorer::common = atoi(argv[3]);
     const auto opening = std::chrono::steady_clock::now();
-    Loaded* loaded = open_model(argv[1], std::getenv("EKIDO_SAVED"));
+    Loaded* loaded = open_model(argv[1], std::getenv("EKIDO_SAVED"), false);
     if (loaded == nullptr) return 3;
     if (std::getenv("EKIDO_GROUPS")) groups = atoi(std::getenv("EKIDO_GROUPS"));
     if (argc > 3 && !strcmp(argv[3], "every")) loaded->scorer.reset();
