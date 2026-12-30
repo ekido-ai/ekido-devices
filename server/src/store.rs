@@ -188,6 +188,7 @@ impl Store {
         let platform = match body.platform {
             Platform::Android => "android",
             Platform::Windows => "windows",
+            Platform::Mac => "mac",
         };
         let id = Uuid::new_v4();
         let added = tx.execute(
@@ -221,7 +222,7 @@ impl Store {
     }
 
     pub async fn is_pc(&self, id: Uuid) -> Result<bool> {
-        let sql = "SELECT platform = 'windows' FROM devices WHERE id = $1";
+        let sql = "SELECT platform IN ('windows', 'mac') FROM devices WHERE id = $1";
         Ok(self.pool.get().await?.query_one(sql, &[&id]).await?.get(0))
     }
 
