@@ -168,7 +168,7 @@ class WorkService : Service() {
                     ahead = null
                     if (piece == null) {
                         show(Now(Step.LOOKING))
-                        if (idle > 2 * 60_000) unload()
+                        if (idle >= LONGEST_WAIT) unload()
                         wake.release()
                         pause(idle)
                         idle = (idle * 2).coerceAtMost(LONGEST_WAIT)
@@ -340,7 +340,7 @@ class WorkService : Service() {
         private const val NPU_TRIES = 2
         private const val NPU_ROOM = 2_500_000_000L  // the NPU's copy of the weights and the memory for 256 rows
         private const val FIRST_WAIT = 30_000L
-        private const val LONGEST_WAIT = 10 * 60_000L
+        private const val LONGEST_WAIT = 2 * 60_000L  // a run starts within two minutes; a phone on its charger can afford the question
 
         fun start(context: Context, action: String? = null) {
             context.startForegroundService(Intent(context, WorkService::class.java).setAction(action))
