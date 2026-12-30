@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["core", "server"]
-exclude = ["android/native", "windows/src-tauri"]
+exclude = ["android/native", "windows"]
 
 [workspace.package]
 version = "0.1.0"

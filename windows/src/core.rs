@@ -1,0 +1,528 @@
+//! Install, start, pause and watch the provider kit. Nothing here draws anything.
+
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use crate::config::{
+    Settings, clean_game_list, clean_provider_name, validate_coordinator_url, validate_price,
+};
+use crate::earnings::EarningsSummary;
+use crate::paths::{self, AppPaths};
+use crate::process::{self, ActiveProcess};
+use crate::state::{
+    InnerState, PauseReason, SharedState, Snapshot, State, extract_wallet_address, now_unix,
+};
+use crate::{earnings, games, kit};
+
+#[derive(Clone)]
+pub struct AppContext {
+    pub state: SharedState,
+    pub paths: AppPaths,
+    pub process: ActiveProcess,
+    /// Held while starting or stopping the worker, so a Pause can't slip between a start's checks
+    /// and its new process.
+    switching: Arc<Mutex<()>>,
+}
+
+/// What the settings form holds, before it is checked.
+pub struct SettingsPatch {
+    pub provider_name: String,
+    pub coordinator_url: String,
+    pub price_per_step: String,
+    pub pause_for_games: bool,
+    pub extra_games: Vec<String>,
+    pub resume_delay_secs: u64,
+}
+
+impl AppContext {
+    pub fn load() -> Result<Self, String> {
+        let paths = AppPaths::resolve()?;
+        let settings = Settings::load(&paths.settings_file);
+        let earnings = EarningsSummary::load(&paths.earnings_cache);
+        let kit_installed = paths.is_kit_installed();
+        Ok(Self {
+            state: Arc::new(Mutex::new(InnerState::new(
+                settings,
+                earnings,
+                kit_installed,
+            ))),
+            paths,
+            process: ActiveProcess::default(),
+            switching: Arc::default(),
+        })
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot()
+    }
+
+    /// What the big button and the tray's Start / Pause do, from whatever state the app is in.
+    pub fn toggle(&self) -> Result<(), String> {
+        let (state, reason, installed) = {
+            let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (g.state, g.pause_reason, g.kit_installed)
+        };
+        match state {
+            State::Installing => Ok(()),
+            State::Ready | State::Working => {
+                stop_worker(self, PauseReason::Manual, None);
+                Ok(())
+            }
+            State::Paused if reason == Some(PauseReason::Gaming) => {
+                stop_worker(self, PauseReason::Manual, None);
+                Ok(())
+            }
+            State::Paused | State::Error if installed => {
+                start_worker(self.clone(), false).map(drop)
+            }
+            State::NotInstalled | State::Error | State::Paused => {
+                start_install(self.clone()).map(drop)
+            }
+        }
+    }
+
+    pub fn save_settings(&self, patch: SettingsPatch) -> Result<(), String> {
+        let name = clean_provider_name(&patch.provider_name);
+        if name.is_empty() {
+            return Err("Enter a short display name for this PC.".to_string());
+        }
+        let coordinator_url = validate_coordinator_url(&patch.coordinator_url)?;
+        let price_per_step = validate_price(&patch.price_per_step)?;
+
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        g.settings.provider_name = name;
+        g.settings.coordinator_url = coordinator_url;
+        g.settings.price_per_step = price_per_step;
+        g.settings.pause_for_games = patch.pause_for_games;
+        g.settings.extra_games = clean_game_list(&patch.extra_games);
+        g.settings.resume_delay_secs = patch.resume_delay_secs.clamp(5, 300);
+        g.settings.save(&self.paths.settings_file)?;
+        g.push_log("Saved settings.");
+        Ok(())
+    }
+
+    pub fn set_pause_for_games(&self, on: bool) -> Result<(), String> {
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        g.settings.pause_for_games = on;
+        g.settings.save(&self.paths.settings_file)
+    }
+
+    pub fn refresh_earnings(&self) {
+        let (coordinator, wallet) = {
+            let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                g.settings.coordinator_url.clone(),
+                g.settings.wallet_address.clone(),
+            )
+        };
+        match wallet {
+            Some(wallet) => update_earnings(self, &coordinator, &wallet),
+            None => {
+                let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.earnings.error =
+                    Some("Start earning once so the app learns this PC's wallet.".to_string());
+            }
+        }
+    }
+}
+
+pub fn update_earnings(ctx: &AppContext, coordinator: &str, wallet: &str) {
+    let result = earnings::fetch_earnings(coordinator, wallet);
+    let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+    match result {
+        Ok(summary) => {
+            summary.save(&ctx.paths.earnings_cache);
+            g.earnings = summary;
+        }
+        Err(err) => g.earnings.error = Some(err),
+    }
+}
+
+pub fn start_install(ctx: AppContext) -> Result<Snapshot, String> {
+    {
+        let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+        if g.state == State::Installing {
+            return Ok(g.snapshot());
+        }
+        g.state = State::Installing;
+        g.error = None;
+        g.install_progress = Some(2);
+        g.install_stage = Some("Starting download…".to_string());
+        g.detail = "Downloading the signed Ekido provider kit…".to_string();
+        g.push_log("Starting verified provider kit install.");
+    }
+
+    let bg = ctx.clone();
+    thread::spawn(move || {
+        if let Err(err) = bg
+            .paths
+            .ensure_dirs()
+            .and_then(|()| paths::check_free_space(&bg.paths.data_dir))
+        {
+            set_error(&bg, &err);
+            return;
+        }
+        let zip_res = kit::download_and_verify(&bg.paths, |pct, label| {
+            let mut g = bg.state.lock().unwrap_or_else(|e| e.into_inner());
+            g.install_progress = Some(pct);
+            g.install_stage = Some(label.to_string());
+            g.detail = label.to_string();
+        });
+        let zip_path = match zip_res {
+            Ok(p) => p,
+            Err(err) => {
+                set_error(&bg, &err);
+                return;
+            }
+        };
+
+        {
+            let mut g = bg.state.lock().unwrap_or_else(|e| e.into_inner());
+            g.install_progress = Some(35);
+            g.install_stage = Some("Unpacking verified files…".to_string());
+            g.detail = "Signature verified. Unpacking kit…".to_string();
+            g.push_log("Signature verified with built-in Ed25519 key.");
+        }
+
+        if let Err(err) = kit::extract_verified_kit(&zip_path, &bg.paths) {
+            set_error(&bg, &err);
+            return;
+        }
+
+        {
+            let mut g = bg.state.lock().unwrap_or_else(|e| e.into_inner());
+            g.install_progress = Some(45);
+            g.install_stage = Some("Setting up Python & GPU libraries…".to_string());
+            g.detail = "Running setup.ps1 (first run downloads models, ~1 GB)…".to_string();
+            g.push_log("Verified kit unpacked. Running setup.ps1…");
+        }
+
+        let log_state = Arc::clone(&bg.state);
+        let handle = match process::spawn_ps1(
+            &bg.paths.setup_script(),
+            &bg.paths.kit_dir(),
+            &[],
+            move |line| {
+                let mut g = log_state.lock().unwrap_or_else(|e| e.into_inner());
+                g.push_log(line);
+                if let Some((pct, stage)) = parse_setup_progress(line)
+                    && g.install_progress.unwrap_or(0) < pct
+                {
+                    g.install_progress = Some(pct);
+                    g.install_stage = Some(stage.to_string());
+                    g.detail = stage.to_string();
+                }
+            },
+        ) {
+            Ok(h) => h,
+            Err(err) => {
+                set_error(&bg, &err);
+                return;
+            }
+        };
+
+        bg.process.set(handle);
+        loop {
+            thread::sleep(Duration::from_millis(500));
+            if let Some(code) = bg.process.take_if_exited() {
+                let recorded = code == Some(0) && bg.paths.mark_setup_complete().is_ok();
+                if recorded && bg.paths.is_kit_installed() {
+                    let mut g = bg.state.lock().unwrap_or_else(|e| e.into_inner());
+                    g.kit_installed = true;
+                    g.state = State::Paused;
+                    g.pause_reason = None;
+                    g.install_progress = Some(100);
+                    g.install_stage = Some("Installed".to_string());
+                    g.detail = "Ready to start earning".to_string();
+                    g.error = None;
+                    g.push_log("Setup complete.");
+                } else {
+                    set_error(
+                        &bg,
+                        &format!(
+                            "Setup did not finish (exit code {}). Check the activity log for details.",
+                            code.map(|c| c.to_string())
+                                .unwrap_or_else(|| "unknown".into())
+                        ),
+                    );
+                }
+                break;
+            }
+        }
+    });
+
+    Ok(ctx
+        .state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .snapshot())
+}
+
+pub fn start_worker(ctx: AppContext, auto_resumed: bool) -> Result<Snapshot, String> {
+    let _switching = ctx.switching.lock().unwrap_or_else(|e| e.into_inner());
+    let args = {
+        let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+        // The user may have paused while the game watcher was deciding to resume.
+        if auto_resumed && !g.want_running {
+            return Ok(g.snapshot());
+        }
+        if !ctx.paths.is_kit_installed() {
+            g.kit_installed = false;
+            g.state = State::NotInstalled;
+            return Err("Install the provider kit first.".to_string());
+        }
+        if g.state == State::Installing {
+            return Err("Setup is still running.".to_string());
+        }
+        if ctx.process.is_running() {
+            return Ok(g.snapshot());
+        }
+        if g.settings.pause_for_games
+            && let Some(game) = games::find_running_game(&g.settings.extra_games)
+        {
+            g.want_running = true;
+            g.state = State::Paused;
+            g.pause_reason = Some(PauseReason::Gaming);
+            g.active_game = Some(game.clone());
+            g.game_last_seen_unix = Some(now_unix());
+            g.detail = format!("Paused while playing {game}");
+            g.push_log(&format!("Waiting to start — {game} is using the GPU."));
+            return Ok(g.snapshot());
+        }
+        g.want_running = true;
+        g.error = None;
+        g.pause_reason = None;
+        g.active_game = None;
+        g.state = State::Ready;
+        g.detail = if auto_resumed {
+            "Game closed — reconnecting…".to_string()
+        } else {
+            "Connecting to the test network…".to_string()
+        };
+        g.push_log(if auto_resumed {
+            "Game ended. Resuming Ekido provider agent."
+        } else {
+            "Starting Ekido provider agent."
+        });
+
+        let workdir = ctx.paths.workdir();
+        let _ = std::fs::create_dir_all(&workdir);
+        vec![
+            "--coordinator".to_string(),
+            g.settings.coordinator_url.clone(),
+            "--name".to_string(),
+            g.settings.provider_name.clone(),
+            "--price".to_string(),
+            g.settings.price_per_step.clone(),
+            "--workdir".to_string(),
+            workdir.to_string_lossy().to_string(),
+        ]
+    };
+
+    let state_ref = Arc::clone(&ctx.state);
+    let settings_file = ctx.paths.settings_file.clone();
+    let handle = process::spawn_ps1(
+        &ctx.paths.join_script(),
+        &ctx.paths.kit_dir(),
+        &args,
+        move |line| {
+            let mut g = state_ref.lock().unwrap_or_else(|e| e.into_inner());
+            g.push_log(line);
+            if line.contains("Wallet ")
+                && let Some(addr) = extract_wallet_address(line)
+                && g.settings.wallet_address.as_deref() != Some(addr.as_str())
+            {
+                g.settings.wallet_address = Some(addr);
+                let _ = g.settings.save(&settings_file);
+            }
+            if (g.state == State::Ready || g.state == State::Working)
+                && let Some((next_state, detail)) = classify_agent_line(line)
+            {
+                g.state = next_state;
+                g.detail = detail.to_string();
+            }
+        },
+    )
+    .inspect_err(|err| set_error(&ctx, err))?;
+
+    ctx.process.set(handle);
+    Ok(ctx
+        .state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .snapshot())
+}
+
+pub fn stop_worker(ctx: &AppContext, reason: PauseReason, game: Option<String>) -> Snapshot {
+    let _switching = ctx.switching.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+    // Pausing must not kill a running setup, and a game must not override the user's own Pause.
+    if g.state == State::Installing || (reason == PauseReason::Gaming && !g.want_running) {
+        return g.snapshot();
+    }
+    match reason {
+        PauseReason::Manual => {
+            g.want_running = false;
+            g.active_game = None;
+            g.detail = "Paused by you".to_string();
+            g.push_log("Paused. Stopping this app's provider process.");
+        }
+        PauseReason::Gaming => {
+            g.active_game = game.clone();
+            let label = game.as_deref().unwrap_or("a game");
+            g.detail = format!("Paused while playing {label}");
+            g.push_log(&format!("Detected {label} — freeing the GPU."));
+        }
+    }
+    if g.kit_installed {
+        g.state = State::Paused;
+        g.pause_reason = Some(reason);
+    }
+    let snap = g.snapshot();
+    drop(g);
+    ctx.process.stop();
+    snap
+}
+
+fn set_error(ctx: &AppContext, message: &str) {
+    let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+    g.state = State::Error;
+    g.error = Some(message.to_string());
+    g.detail = "Something went wrong".to_string();
+    g.install_progress = None;
+    g.want_running = false;
+    g.push_log(&format!("Error: {message}"));
+}
+
+fn parse_setup_progress(line: &str) -> Option<(u8, &'static str)> {
+    let l = line.to_ascii_lowercase();
+    if l.contains("nvidia gpu found") || l.contains("no nvidia gpu found") {
+        Some((55, "Installing PyTorch…"))
+    } else if l.contains("installing the kit's requirements") || l.contains("-r requirements.txt") {
+        Some((70, "Installing kit dependencies…"))
+    } else if l.contains("downloading the models") {
+        Some((82, "Downloading starter models (~1 GB)…"))
+    } else if l.contains("setup done") || l.contains("ready on ") {
+        Some((98, "Finishing setup…"))
+    } else {
+        None
+    }
+}
+
+fn classify_agent_line(line: &str) -> Option<(State, &'static str)> {
+    let l = line.to_ascii_lowercase();
+    if l.contains("stopping run")
+        || l.contains("connected as provider")
+        || l.contains("leave this running")
+    {
+        Some((State::Ready, "Ready and waiting for a job"))
+    } else if l.contains("connection lost") {
+        Some((State::Ready, "Connection lost — retrying…"))
+    } else {
+        None
+    }
+}
+
+pub fn spawn_supervisor(ctx: AppContext) {
+    // Its own thread: a slow network must never delay freeing the GPU for a game.
+    let earnings_ctx = ctx.clone();
+    thread::spawn(move || {
+        loop {
+            let (coord, wallet) = {
+                let g = earnings_ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                (
+                    g.settings.coordinator_url.clone(),
+                    g.settings.wallet_address.clone(),
+                )
+            };
+            if let Some(wallet) = wallet {
+                update_earnings(&earnings_ctx, &coord, &wallet);
+            }
+            thread::sleep(Duration::from_secs(60));
+        }
+    });
+
+    thread::spawn(move || {
+        loop {
+            thread::sleep(Duration::from_secs(2));
+            check_worker_exit(&ctx);
+            show_training(&ctx);
+            watch_games(&ctx);
+        }
+    });
+}
+
+/// Reports a `join.ps1` that stopped without being asked to.
+fn check_worker_exit(ctx: &AppContext) {
+    let _switching = ctx.switching.lock().unwrap_or_else(|e| e.into_inner());
+    if ctx.state.lock().unwrap_or_else(|e| e.into_inner()).state == State::Installing {
+        return;
+    }
+    if let Some(code) = ctx.process.take_if_exited() {
+        let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+        if g.want_running && g.pause_reason != Some(PauseReason::Gaming) {
+            g.state = State::Error;
+            g.want_running = false;
+            g.error = Some(format!(
+                "The provider agent stopped (exit code {}). Press Retry to reconnect.",
+                code.map(|c| c.to_string())
+                    .unwrap_or_else(|| "unknown".into())
+            ));
+            g.detail = "Stopped unexpectedly".to_string();
+        }
+    }
+}
+
+/// Switches between Ready and Working from the run's files.
+fn show_training(ctx: &AppContext) {
+    let training = paths::has_live_run(&ctx.paths.workdir());
+    let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+    if training && g.state == State::Ready {
+        g.state = State::Working;
+        g.detail = "Training a job on your GPU".to_string();
+    } else if !training && g.state == State::Working {
+        g.state = State::Ready;
+        g.detail = "Ready and waiting for a job".to_string();
+    }
+}
+
+/// Pauses when a game starts and resumes a while after it closes.
+fn watch_games(ctx: &AppContext) {
+    let (enabled, extra_games) = {
+        let g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+        (g.settings.pause_for_games, g.settings.extra_games.clone())
+    };
+    let game = enabled
+        .then(|| games::find_running_game(&extra_games))
+        .flatten();
+
+    let (state, reason, want_running, delay, last_seen) = {
+        let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+        if game.is_some() {
+            g.game_last_seen_unix = Some(now_unix());
+        }
+        (
+            g.state,
+            g.pause_reason,
+            g.want_running,
+            g.settings.resume_delay_secs,
+            g.game_last_seen_unix,
+        )
+    };
+
+    if let Some(game) = game {
+        if matches!(state, State::Ready | State::Working) {
+            stop_worker(ctx, PauseReason::Gaming, Some(game));
+        }
+    } else if state == State::Paused && reason == Some(PauseReason::Gaming) && want_running {
+        let quiet_for = last_seen.map_or(delay, |t| now_unix().saturating_sub(t));
+        // Switching the setting off while paused for a game resumes at once.
+        if !enabled || quiet_for >= delay {
+            let _ = start_worker(ctx.clone(), true);
+        }
+    }
+}

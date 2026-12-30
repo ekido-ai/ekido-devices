@@ -8,7 +8,7 @@ updates:
       default-days: 7
     open-pull-requests-limit: 5
   - package-ecosystem: cargo
-    directory: /windows/src-tauri
+    directory: /windows
     schedule:
       interval: weekly
     cooldown:

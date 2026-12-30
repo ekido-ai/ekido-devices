@@ -1,0 +1,212 @@
+//! English or Hindi. Screens write English; the text helpers look the Hindi up here.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static HINDI: AtomicBool = AtomicBool::new(false);
+const FILE: &str = "language";
+
+pub fn hindi() -> bool {
+    HINDI.load(Ordering::Relaxed)
+}
+
+/// Reads the language chosen last time.
+pub fn load(data_dir: &Path) {
+    let chosen = std::fs::read_to_string(data_dir.join(FILE)).unwrap_or_default();
+    HINDI.store(chosen.trim() == "hi", Ordering::Relaxed);
+}
+
+pub fn switch(data_dir: &Path) {
+    let now = !hindi();
+    HINDI.store(now, Ordering::Relaxed);
+    let _ = std::fs::write(data_dir.join(FILE), if now { "hi" } else { "en" });
+}
+
+/// The text in the chosen language. Anything without a translation stays as it is.
+pub fn tr(text: &str) -> String {
+    if hindi()
+        && let Some((_, hi)) = TABLE.iter().find(|(en, _)| *en == text)
+    {
+        return (*hi).to_string();
+    }
+    text.to_string()
+}
+
+/// For sentences with numbers in them.
+pub fn say(en: String, hi: String) -> String {
+    if hindi() { hi } else { en }
+}
+
+const TABLE: &[(&str, &str)] = &[
+    ("Email to invite", "आमंत्रित करने का ईमेल"),
+    ("An example", "एक उदाहरण"),
+    ("Its right answer", "इसका सही जवाब"),
+    ("you@example.com", "you@example.com"),
+    ("Paste the sign-in link here", "साइन-इन लिंक यहाँ पेस्ट करें"),
+    ("Team name", "टीम का नाम"),
+    ("Type something for your model", "अपने मॉडल के लिए कुछ लिखें"),
+    ("Earn", "कमाई"),
+    ("Assistant", "सहायक"),
+    ("Train", "ट्रेन"),
+    ("Models", "मॉडल"),
+    ("Account", "खाता"),
+    ("Settings", "सेटिंग"),
+    ("TEST NETWORK", "टेस्ट नेटवर्क"),
+    ("Paused", "रुका हुआ"),
+    ("Ready", "तैयार"),
+    ("Working", "काम जारी"),
+    ("Installing", "इंस्टॉल हो रहा है"),
+    ("Start earning", "कमाई शुरू करें"),
+    ("Pause", "रोकें"),
+    ("Pause manually", "खुद रोकें"),
+    ("Install", "इंस्टॉल करें"),
+    ("Ready to start earning", "कमाई शुरू करने के लिए तैयार"),
+    ("Ready and waiting for a job", "तैयार, काम का इंतज़ार"),
+    ("Connecting to the test network…", "टेस्ट नेटवर्क से जुड़ रहा है…"),
+    ("Pause while gaming", "गेम के समय रोकें"),
+    (
+        "Frees your GPU when a game starts",
+        "गेम शुरू होते ही GPU खाली हो जाता है",
+    ),
+    ("Earnings", "कमाई का हिसाब"),
+    ("Refresh", "ताज़ा करें"),
+    ("Today", "आज"),
+    ("All time", "अब तक"),
+    ("unknown", "पता नहीं"),
+    (
+        "Test money on Base Sepolia · no real funds.",
+        "Base Sepolia पर टेस्ट पैसा · असली पैसा नहीं।",
+    ),
+    ("▶ Activity log", "▶ गतिविधि"),
+    ("▼ Activity log", "▼ गतिविधि"),
+    ("Save settings", "सेटिंग सेव करें"),
+    ("Display name", "दिखने वाला नाम"),
+    (
+        "Closing hides Ekido beside the clock. Quit from the tray to stop.",
+        "बंद करने पर Ekido घड़ी के पास छिप जाता है। रोकने के लिए वहीं से Quit करें।",
+    ),
+    ("Sign in to use the assistant", "सहायक के लिए साइन इन करें"),
+    ("Sign in to get a price", "कीमत देखने के लिए साइन इन करें"),
+    (
+        "Sign in to see your models",
+        "अपने मॉडल देखने के लिए साइन इन करें",
+    ),
+    ("Sign in to your account", "अपने खाते में साइन इन करें"),
+    (
+        "We email you a link. No password, and no website needed.",
+        "हम आपको ईमेल से लिंक भेजते हैं। न पासवर्ड, न वेबसाइट।",
+    ),
+    ("Email me a sign-in link", "साइन-इन लिंक ईमेल करें"),
+    (
+        "Already have the email? Paste its link below.",
+        "ईमेल आ चुका है? उसका लिंक नीचे पेस्ट करें।",
+    ),
+    ("Sign in", "साइन इन"),
+    ("Sign out", "साइन आउट"),
+    ("What should your model do?", "आपका मॉडल क्या काम करे?"),
+    ("Back", "वापस"),
+    ("Choose CSV file", "CSV फ़ाइल चुनें"),
+    ("Try with sample data", "नमूना डेटा से आज़माएँ"),
+    ("Type them here", "यहीं टाइप करें"),
+    ("Add this example", "यह उदाहरण जोड़ें"),
+    ("Use these examples", "ये उदाहरण इस्तेमाल करें"),
+    ("Upload and see the price", "अपलोड करें और कीमत देखें"),
+    ("What is sent", "क्या भेजा जाएगा"),
+    (
+        "Personal details are removed on this PC. Unusual names can be missed, so look through the rows.",
+        "निजी जानकारी इसी PC पर हटाई जाती है। कुछ नाम छूट सकते हैं, इसलिए पंक्तियाँ देख लें।",
+    ),
+    (
+        "☐ Upload the file as it is, with personal details",
+        "☐ फ़ाइल जैसी है वैसी भेजें, निजी जानकारी सहित",
+    ),
+    (
+        "☑ Upload the file as it is, with personal details",
+        "☑ फ़ाइल जैसी है वैसी भेजें, निजी जानकारी सहित",
+    ),
+    ("Pay and train", "भुगतान करें और ट्रेन करें"),
+    ("Get a new price", "नई कीमत लें"),
+    (
+        "Payments are in test mode: no real money moves.",
+        "भुगतान टेस्ट मोड में है: असली पैसा नहीं कटता।",
+    ),
+    ("These prices are provisional.", "ये कीमतें अभी अस्थायी हैं।"),
+    ("How it works", "यह कैसे काम करता है"),
+    (
+        "1. Bring 40 or more examples, each with the right answer.",
+        "1. 40 या ज़्यादा उदाहरण लाएँ, हर एक सही जवाब के साथ।",
+    ),
+    (
+        "2. See the price and pay. The money is held, not spent.",
+        "2. कीमत देखें और भुगतान करें। पैसा रोका जाता है, खर्च नहीं होता।",
+    ),
+    (
+        "3. Idle computers train your model. If one stops, the next carries on.",
+        "3. खाली कंप्यूटर आपका मॉडल ट्रेन करते हैं। एक रुके तो दूसरा जारी रखता है।",
+    ),
+    (
+        "4. Separate checkers test it. If it misses the bar, you get everything back.",
+        "4. अलग जाँचकर्ता इसे परखते हैं। पास न हो तो पूरा पैसा वापस।",
+    ),
+    ("Your models and jobs", "आपके मॉडल और काम"),
+    (
+        "Nothing yet. Train your first model.",
+        "अभी कुछ नहीं। अपना पहला मॉडल ट्रेन करें।",
+    ),
+    ("All models", "सभी मॉडल"),
+    ("Download model", "मॉडल डाउनलोड करें"),
+    ("Get the invoice", "बिल डाउनलोड करें"),
+    ("Try it", "आज़माएँ"),
+    ("Ask", "पूछें"),
+    ("Send", "भेजें"),
+    ("Train this", "इसे ट्रेन करें"),
+    ("Starting", "शुरू हो रहा है"),
+    ("Training", "ट्रेनिंग"),
+    ("Checking quality", "गुणवत्ता जाँच"),
+    ("Missed the bar — refunded", "पास नहीं हुआ — पैसा वापस"),
+    ("Cancelled", "रद्द"),
+    ("In progress", "जारी"),
+    ("Team", "टीम"),
+    ("Name your team", "अपनी टीम का नाम रखें"),
+    ("Create team", "टीम बनाएँ"),
+    ("Invite", "आमंत्रित करें"),
+    ("Remove", "हटाएँ"),
+    ("Tap again to remove", "हटाने के लिए फिर दबाएँ"),
+    ("API keys", "API कुंजियाँ"),
+    ("Make a test key", "टेस्ट कुंजी बनाएँ"),
+    ("Copy", "कॉपी करें"),
+    ("Revoke", "रद्द करें"),
+    ("Tap again to revoke", "रद्द करने के लिए फिर दबाएँ"),
+    ("No keys yet.", "अभी कोई कुंजी नहीं।"),
+    (
+        "Copy it now. It is shown only this once.",
+        "अभी कॉपी कर लें। यह एक ही बार दिखती है।",
+    ),
+    ("Plan", "प्लान"),
+    ("Your data", "आपका डेटा"),
+    ("Get a copy of my data", "मेरे डेटा की कॉपी लें"),
+    ("Delete my account", "मेरा खाता मिटाएँ"),
+    (
+        "This removes your account for good. Type DELETE, then press the button.",
+        "इससे खाता हमेशा के लिए मिट जाएगा। DELETE लिखें, फिर बटन दबाएँ।",
+    ),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_language_is_remembered() {
+        let folder = std::env::temp_dir().join("ekido-language-test");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(FILE), "en").unwrap();
+        load(&folder);
+        assert_eq!(tr("Sign out"), "Sign out");
+        switch(&folder);
+        load(&folder);
+        assert_eq!(tr("Sign out"), "साइन आउट");
+        assert_eq!(tr("no translation"), "no translation");
+        switch(&folder);
+    }
+}

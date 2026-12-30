@@ -8,7 +8,7 @@
 ![Licence](https://img.shields.io/badge/licence-all%20rights%20reserved-131E29)
 ![Language](https://img.shields.io/badge/language-Rust-FE5000)
 
-Status: early. The service can hand out work, compare copies and count earnings, and its tests pass against a real Postgres, but it is not running anywhere yet. The first Android app does real work on one phone, against the stand-in server in `fake/`. The app and the real service have not been tried together.
+Status: early. The service can hand out work, compare copies and count earnings, and its tests pass against a real Postgres, but it is not running anywhere yet. The first Android app does real work on one phone, against the stand-in server in `fake/`. The app and the real service have not been tried together. The Windows app is written but not yet tried on a clean PC.
 
 ## What is here
 
@@ -19,7 +19,7 @@ Status: early. The service can hand out work, compare copies and count earnings,
 | `core/` | Shared Rust code: signing, messages, file checks | Works |
 | `server/` | The service that hands out the pieces (port 8030) | Works in tests, not deployed |
 | `fake/` | Stand-ins: the bulk-run routes for the website, the phone's routes for the app | Work |
-| `windows/` | The Windows app | A window that opens |
+| `windows/` | The Windows app: native Rust, drawn with GPUI | Written, not yet tried on a clean PC |
 | `android/` | The Android app: Kotlin, the shared Rust core and llama.cpp | First version, tried on one phone |
 
 ## How it works
@@ -70,7 +70,7 @@ cargo test --workspace --locked
 node --test fake/*.test.mjs
 ```
 
-The Windows app is its own Cargo workspace; run the same commands in `windows/src-tauri`.
+The Windows app is its own Cargo workspace; run the same commands in `windows`.
 
 ## Related repositories
 

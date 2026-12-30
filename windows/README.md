@@ -3,7 +3,7 @@
 A small app around the signed provider kit in [`ekido-workers/provider-kit`](https://github.com/ekido-ai/ekido-workers/tree/main/provider-kit).
 Someone with a gaming PC installs it, and the PC earns when nobody is using it. No terminal, no commands to copy.
 
-What is here now is only a window that opens. This page is what the first version must do.
+It is a native Windows app in Rust, drawn with [GPUI](https://gpui.rs): no web view. The first version is written but has not yet been shown training a job or installing on a clean PC, and it has no installer yet. Earnings show only on a coordinator that lets the app read `/settlements`; the live one does not. This page is what the first version must do.
 
 ## First version
 
@@ -11,14 +11,16 @@ What is here now is only a window that opens. This page is what the first versio
 2. **Start.** One button joins the network, by running the kit's `join.ps1` and watching it. It shows whether the PC is ready or working.
 3. **Pause while gaming.** The GPU is free within seconds of a game starting, without a click. A job in progress moves to another device from its last checkpoint. Work starts again when the game ends.
 4. **Earnings.** Today and in all. It's test money, and the app says so.
+5. **The customer side, in the app, in English or Hindi.** Team, API keys, plan, invoices and your data are there too. Sign in with an emailed link, ask the assistant, train a model, follow the job, download it and ask it questions. Personal details are removed from a training file on the PC before upload. The one thing outside the app is payment: Razorpay's checkout needs a browser, so the app serves that page from the PC itself.
 
 Closing the window keeps the app in the tray. Quitting from the tray stops the work and leaves nothing running.
 
 ## Must not break
 
 - **Check the kit's signature before running anything from it.** The owner's public key is built into the app; it isn't downloaded with the kit. A kit that fails the check is deleted from the download folder and never run.
-- **The window can't run commands.** It calls the few functions in `src-tauri/src/main.rs`. Don't add Tauri's shell or file permissions to `capabilities/default.json`.
+- **One copy at a time.** A second launch shows the first window, so one PC never runs two agents with one wallet.
 - **The device key stays where the kit puts it** (`~/.ekido/provider.key`). Never show it, log it or send it.
+- **The sign-in session is sealed to the Windows user** and sent only to `ekido.xyz`.
 - **Stop only what the app started,** by process ID, children included. Never by program name.
 - **No PC details on a public page.** Not the owner's name either.
 
@@ -28,11 +30,10 @@ A teammate installs it on a PC that never had Ekido, that PC trains one job on t
 
 ## Run it
 
-Needs Rust and the Microsoft C++ build tools. WebView2 is already part of Windows 11.
+Needs Rust, the Microsoft C++ build tools and the Windows SDK (GPUI compiles its shaders with the SDK's `fxc.exe`). The first build takes a long while and a few GB of disk.
 
 ```powershell
-cargo run --manifest-path windows/src-tauri/Cargo.toml
+cargo run --manifest-path windows/Cargo.toml
 ```
 
-To make the installer: `cargo install tauri-cli --version "^2" --locked`, then `cargo tauri build` in `windows/`.
-Windows shows an "unknown publisher" warning for it until we have a signing certificate.
+The installer is still to be made. Windows shows an "unknown publisher" warning for it until we have a signing certificate.
