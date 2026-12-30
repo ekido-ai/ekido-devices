@@ -69,7 +69,7 @@ pub fn claim_single_instance() -> Option<isize> {
 /// Saves an `ekido://` sign-in link for the main window to pick up (works whether closed or running).
 pub fn save_pending_link(data_dir: &Path, raw: &str) {
     let trimmed = raw.trim();
-    if trimmed.starts_with("ekido://") && trimmed.len() <= 2048 {
+    if trimmed.starts_with("ekido://") && trimmed.contains("token=") && trimmed.len() <= 2048 {
         let _ = std::fs::create_dir_all(data_dir);
         let _ = std::fs::write(data_dir.join("pending-link"), trimmed);
     }
@@ -80,7 +80,7 @@ pub fn take_pending_link(data_dir: &Path) -> Option<String> {
     let raw = std::fs::read_to_string(&file).ok()?;
     let _ = std::fs::remove_file(&file);
     let trimmed = raw.trim();
-    trimmed.starts_with("ekido://").then(|| trimmed.to_string())
+    (trimmed.starts_with("ekido://") && trimmed.contains("token=")).then(|| trimmed.to_string())
 }
 
 pub fn is_start_with_windows() -> bool {
@@ -178,7 +178,11 @@ fn write_hkcu_string(subkey: &str, name: &str, data: &str) -> Result<(), String>
 
 /// Opens only verified `https://` URLs in the default browser.
 pub fn open_https_url(url: &str) {
-    if !url.starts_with("https://") || url.contains(['"', '\r', '\n']) {
+    if !url.starts_with("https://")
+        || url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '"')
+    {
         return;
     }
     let _ = std::process::Command::new("explorer.exe").arg(url).spawn();

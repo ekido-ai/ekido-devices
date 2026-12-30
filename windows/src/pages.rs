@@ -457,7 +457,11 @@ impl Hub {
             let mut bubble = div()
                 .p(px(10.))
                 .rounded(px(12.))
-                .bg(rgb(if turn.mine { ACCENT_SOFT } else { SURFACE_2 }))
+                .bg(rgb(if turn.mine {
+                    accent_soft_color()
+                } else {
+                    surface_color()
+                }))
                 .when(turn.mine, |d| d.ml(px(32.)))
                 .when(!turn.mine, |d| d.mr(px(32.)))
                 .child(SharedString::from(turn.text.clone()));
@@ -743,9 +747,9 @@ impl Hub {
                         .p(px(12.))
                         .rounded(px(12.))
                         .border_1()
-                        .border_color(rgb(LINE_STRONG))
+                        .border_color(rgb(border_color()))
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(SURFACE_2)))
+                        .hover(|s| s.bg(rgb(surface_color())))
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -875,7 +879,7 @@ impl Hub {
         let mut preview = div()
             .p(px(10.))
             .rounded(px(10.))
-            .bg(rgb(SURFACE_2))
+            .bg(rgb(surface_color()))
             .flex()
             .flex_col()
             .gap(px(4.))
@@ -1128,9 +1132,9 @@ impl Hub {
                     .p(px(12.))
                     .rounded(px(12.))
                     .border_1()
-                    .border_color(rgb(LINE_STRONG))
+                    .border_color(rgb(border_color()))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(SURFACE_2)))
+                    .hover(|s| s.bg(rgb(surface_color())))
                     .flex()
                     .justify_between()
                     .child(SharedString::from(
@@ -1221,7 +1225,7 @@ impl Hub {
                         div()
                             .p(px(10.))
                             .rounded(px(12.))
-                            .bg(rgb(SURFACE_2))
+                            .bg(rgb(surface_color()))
                             .child(SharedString::from(answer.clone())),
                     );
                 }

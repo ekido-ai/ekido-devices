@@ -24,11 +24,20 @@ use crate::theme::{self, Palette};
 
 // Exported constants still referenced by customer subpages (`pages.rs` & `account.rs`).
 pub const PAPER: u32 = 0xffffff;
-pub const SURFACE_2: u32 = 0xf2f2ef;
-pub const LINE_STRONG: u32 = 0xc9c9c3;
 pub const ACCENT: u32 = 0xfe5000;
-pub const ACCENT_SOFT: u32 = 0xffede4;
 pub const DANGER: u32 = 0xb91c1c;
+
+pub fn surface_color() -> u32 {
+    crate::theme::palette(false, crate::theme::dark()).surface
+}
+
+pub fn accent_soft_color() -> u32 {
+    crate::theme::palette(false, crate::theme::dark()).accent_soft
+}
+
+pub fn border_color() -> u32 {
+    crate::theme::palette(false, crate::theme::dark()).border
+}
 
 const LOGO: &[u8] = include_bytes!("../assets/logo.svg");
 

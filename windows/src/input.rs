@@ -7,8 +7,8 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, hsla,
-    point, prelude::*, px, relative, rgb, rgba, size, white,
+    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
+    point, prelude::*, px, relative, rgb, rgba, size,
 };
 use unicode_segmentation::*;
 
@@ -511,13 +511,14 @@ impl Element for TextElement {
         let cursor = input.cursor_offset();
         let style = window.text_style();
 
+        let palette = crate::theme::palette(false, crate::theme::dark());
         let (display_text, text_color) = if content.is_empty() {
             (
                 SharedString::from(crate::i18n::tr(&input.placeholder)),
-                hsla(0., 0., 0., 0.35),
+                rgb(palette.muted).into(),
             )
         } else {
-            (content, style.color)
+            (content, rgb(palette.text).into())
         };
 
         let run = TextRun {
@@ -569,7 +570,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    rgb(0x131e29),
+                    rgb(palette.text),
                 )),
             )
         } else {
@@ -642,6 +643,7 @@ impl Element for TextElement {
 
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::palette(false, crate::theme::dark());
         div()
             .flex()
             .key_context("TextInput")
@@ -669,8 +671,9 @@ impl Render for TextInput {
             .py(px(6.))
             .rounded(px(10.))
             .border_1()
-            .border_color(rgb(0xddd4c6))
-            .bg(white())
+            .border_color(rgb(palette.border))
+            .bg(rgb(palette.card))
+            .text_color(rgb(palette.text))
             .line_height(px(20.))
             .text_size(px(13.))
             .overflow_hidden()
