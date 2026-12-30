@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub enum Platform {
     Android,
     Windows,
+    Mac,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -25,22 +26,30 @@ pub struct Joined {
     pub device_id: String,
 }
 
-/// What the phone measures. The app decides to stop by itself; the server refuses work to a phone that should have.
+/// What the device measures. The app decides to stop by itself; the server refuses work to a device that should have.
+/// A desktop is always "charging" and leaves the two battery readings out. Anything with a battery must send them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Condition {
     pub charging: bool,
     pub unmetered: bool,
-    pub battery_percent: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery_percent: Option<u8>,
     /// Tenths of a degree, as Android reports it: 365 is 36.5 °C.
-    pub battery_temp_dc: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery_temp_dc: Option<i32>,
 }
 
 impl Condition {
     pub const TOO_WARM_DC: i32 = 400;
 
     pub fn may_work(&self) -> bool {
-        self.charging && self.unmetered && self.battery_temp_dc < Self::TOO_WARM_DC
+        let warm = self.battery_temp_dc.is_some_and(|t| t >= Self::TOO_WARM_DC);
+        self.charging && self.unmetered && !warm
+    }
+
+    pub fn has_battery_readings(&self) -> bool {
+        self.battery_percent.is_some() && self.battery_temp_dc.is_some()
     }
 }
 
@@ -149,8 +158,8 @@ mod tests {
         Condition {
             charging: true,
             unmetered: true,
-            battery_percent: 60,
-            battery_temp_dc: 330,
+            battery_percent: Some(60),
+            battery_temp_dc: Some(330),
         }
     }
 
@@ -167,12 +176,24 @@ mod tests {
                 ..condition()
             },
             Condition {
-                battery_temp_dc: Condition::TOO_WARM_DC,
+                battery_temp_dc: Some(Condition::TOO_WARM_DC),
                 ..condition()
             },
         ] {
             assert!(!bad.may_work());
         }
+    }
+
+    #[test]
+    fn a_desktop_leaves_the_battery_out() {
+        let desktop: Condition =
+            serde_json::from_str(r#"{"charging":true,"unmetered":true}"#).unwrap();
+        assert!(desktop.may_work() && !desktop.has_battery_readings());
+        assert_eq!(
+            serde_json::to_string(&desktop).unwrap(),
+            r#"{"charging":true,"unmetered":true}"#
+        );
+        assert!(condition().has_battery_readings());
     }
 
     #[test]

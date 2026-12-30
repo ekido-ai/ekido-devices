@@ -39,6 +39,11 @@ class Scorer {
         if (file_) std::fclose(file_);
     }
 
+    void use_threads(ggml_threadpool* threads, int count) {
+        ggml_backend_cpu_set_n_threads(backend_, count);
+        ggml_backend_cpu_set_threadpool(backend_, threads);
+    }
+
     bool covers(llama_token token) const { return std::binary_search(common_words_.begin(), common_words_.end(), token); }
 
     // Adds the rows' own less common words. Call before `best`, once per group of rows.
@@ -141,8 +146,7 @@ class Scorer {
         file_ = std::fopen(path, "rb");
         backend_ = ggml_backend_cpu_init();
         if (file_ == nullptr || backend_ == nullptr) return false;
-        ggml_backend_cpu_set_n_threads(backend_, n_threads);
-        ggml_backend_cpu_set_threadpool(backend_, threads);
+        use_threads(threads, n_threads);
 
         common_words_ = likely(vocab);
         common_ = ggml_init({ggml_tensor_overhead() * 8, nullptr, true});

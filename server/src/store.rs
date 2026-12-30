@@ -48,6 +48,8 @@ pub struct RunView {
     pub status: String,
     pub rows_total: i32,
     pub rows_done: i64,
+    /// Answered once, and waiting for a different device to do them again as a check.
+    pub rows_to_check: i64,
     pub error: Option<String>,
 }
 
@@ -61,6 +63,17 @@ pub struct DeviceView {
     pub seconds_since_seen: i64,
     pub rows_accepted: i64,
     pub copies_rejected: i64,
+}
+
+/// One device for its owner's page. The Platform checks with `public_key` that the device itself said whose it is.
+#[derive(Debug, Serialize)]
+pub struct OneDevice {
+    pub public_key: String,
+    pub platform: String,
+    pub hardware: String,
+    pub blocked: bool,
+    pub seconds_since_seen: i64,
+    pub earned: Me,
 }
 
 /// What the Coordinator needs to put a finished run on the chain, and what anyone needs to check it again.
@@ -175,6 +188,7 @@ impl Store {
         let platform = match body.platform {
             Platform::Android => "android",
             Platform::Windows => "windows",
+            Platform::Mac => "mac",
         };
         let id = Uuid::new_v4();
         let added = tx.execute(
@@ -205,6 +219,11 @@ impl Store {
             )
             .await?;
         Ok(row.map(|r| (r.get(0), r.get(1))))
+    }
+
+    pub async fn is_pc(&self, id: Uuid) -> Result<bool> {
+        let sql = "SELECT platform IN ('windows', 'mac') FROM devices WHERE id = $1";
+        Ok(self.pool.get().await?.query_one(sql, &[&id]).await?.get(0))
     }
 
     /// False if this request was seen before.
@@ -253,6 +272,20 @@ impl Store {
                 copies_rejected: r.get(7),
             })
             .collect())
+    }
+
+    pub async fn one(&self, device: Uuid) -> Result<OneDevice> {
+        let sql = "SELECT public_key, platform, hardware, blocked, extract(epoch FROM now() - seen_at)::bigint FROM devices WHERE id = $1";
+        let row = self.pool.get().await?.query_opt(sql, &[&device]).await?;
+        let row = row.ok_or_else(ApiError::not_found)?;
+        Ok(OneDevice {
+            public_key: row.get(0),
+            platform: row.get(1),
+            hardware: row.get(2),
+            blocked: row.get(3),
+            seconds_since_seen: row.get(4),
+            earned: self.me(device).await?,
+        })
     }
 
     /// Work it holds goes to others at once. What was accepted before stays accepted.
@@ -344,7 +377,9 @@ impl Store {
         lock(&tx).await?;
         sweep(&tx).await?;
         let r = tx.query_opt(
-            "SELECT r.status, r.rows_total, r.error, coalesce(sum(p.row_count) FILTER (WHERE p.answers IS NOT NULL), 0)::bigint \
+            "SELECT r.status, r.rows_total, r.error, coalesce(sum(p.row_count) FILTER (WHERE p.answers IS NOT NULL), 0)::bigint, \
+                    coalesce(sum(p.row_count) FILTER (WHERE p.answers IS NULL AND EXISTS \
+                        (SELECT 1 FROM attempts a WHERE a.piece_id = p.id AND a.state = 'returned')), 0)::bigint \
              FROM runs r LEFT JOIN pieces p ON p.run_id = r.id WHERE r.id = $1 GROUP BY r.id",
             &[&id],
         ).await?.ok_or_else(ApiError::not_found)?;
@@ -355,6 +390,7 @@ impl Store {
             rows_total: r.get(1),
             error: r.get(2),
             rows_done: r.get(3),
+            rows_to_check: r.get(4),
         })
     }
 
