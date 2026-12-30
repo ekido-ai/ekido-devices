@@ -23,4 +23,11 @@ pub mod dpapi {
     pub fn open(sealed: &[u8]) -> Option<Vec<u8>> {
         get_generic_password(SERVICE, std::str::from_utf8(sealed).ok()?).ok()
     }
+
+    /// Tests put keys into the real Keychain, and take them out again.
+    #[cfg(test)]
+    pub fn forget(sealed: &[u8]) {
+        let name = std::str::from_utf8(sealed).unwrap();
+        security_framework::passwords::delete_generic_password(SERVICE, name).unwrap();
+    }
 }

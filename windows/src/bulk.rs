@@ -1,4 +1,4 @@
-//! Bulk inference client for Ekido for Windows (`docs/api/devices-v1.md`).
+//! Bulk inference client for Ekido for Windows, and for Mac (`mac/`), by `docs/api/devices-v1.md`.
 //! Reuses `ekido-devices-core` for all wire types, Ed25519 signing, and model SHA-256 checks.
 //! Never logs or displays the device key seed, signed download URLs, or customer row prompts.
 
@@ -47,6 +47,23 @@ pub const MAX_RETRY_AFTER_SECS: u64 = 3_600;
 
 /// Compiled-in SHA-256 of the packaged `ekido-engine.exe` in CI release builds.
 const PINNED_ENGINE_SHA256: Option<&str> = option_env!("EKIDO_ENGINE_SHA256");
+
+/// What this computer joins as.
+const PLATFORM: Platform = if cfg!(target_os = "macos") {
+    Platform::Mac
+} else {
+    Platform::Windows
+};
+const COMPUTER: &str = if cfg!(target_os = "macos") {
+    "Mac"
+} else {
+    "Windows PC"
+};
+const ENGINE_FILE: &str = if cfg!(target_os = "macos") {
+    "ekido-engine"
+} else {
+    "ekido-engine.exe"
+};
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const KEY_FILE: &str = "device-key.bin";
@@ -486,8 +503,8 @@ pub fn sign_account_link(
 /// Builds a generic hardware label without hostname or user name.
 pub fn hardware_label(gpu_name: Option<&str>) -> String {
     match gpu_name.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(gpu) => format!("Windows PC, {gpu}"),
-        None => "Windows PC, CPU".to_string(),
+        Some(gpu) => format!("{COMPUTER}, {gpu}"),
+        None => format!("{COMPUTER}, CPU"),
     }
 }
 
@@ -646,7 +663,7 @@ pub fn condition_from_power_and_network(
     })
 }
 
-/// Locates `ekido-engine.exe` next to this executable.
+/// Locates the engine (`ekido-engine.exe` on Windows) next to this executable.
 /// `EKIDO_ENGINE_BIN` is debug-only; release builds require the compiled-in SHA-256 pin to match.
 pub fn find_engine_binary() -> Result<Option<PathBuf>, String> {
     #[cfg(debug_assertions)]
@@ -662,7 +679,7 @@ pub fn find_engine_binary() -> Result<Option<PathBuf>, String> {
     let Some(dir) = exe.parent() else {
         return Ok(None);
     };
-    let beside = dir.join("ekido-engine.exe");
+    let beside = dir.join(ENGINE_FILE);
     if !beside.is_file() {
         return Ok(None);
     }
@@ -1081,7 +1098,7 @@ impl BulkClient {
         let payload = Join {
             invite: clean_invite.to_string(),
             public_key: self.identity.public_key(),
-            platform: Platform::Windows,
+            platform: PLATFORM,
             app_version: APP_VERSION.to_string(),
             hardware: hardware.to_string(),
         };
@@ -1718,10 +1735,10 @@ mod tests {
 
     #[test]
     fn hardware_label_avoids_hostname() {
-        assert_eq!(hardware_label(None), "Windows PC, CPU");
+        assert_eq!(hardware_label(None), format!("{COMPUTER}, CPU"));
         assert_eq!(
             hardware_label(Some("NVIDIA GeForce RTX 3060")),
-            "Windows PC, NVIDIA GeForce RTX 3060"
+            format!("{COMPUTER}, NVIDIA GeForce RTX 3060")
         );
     }
 

@@ -20,6 +20,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef __APPLE__
+#include <unistd.h>
+#endif
+
 #include "llama.h"
 
 namespace {
@@ -506,6 +510,17 @@ AnswerOutput answer_row(
 }  // namespace
 
 int main() {
+#ifdef __APPLE__
+    // Windows ends the engine together with the app (its Job Object). A Mac doesn't: when the app crashes or is forced to quit, process 1
+    // becomes the engine's parent, and the engine stops by itself.
+    std::thread([] {
+        while (getppid() != 1) {
+            sleep(1);
+        }
+        _exit(5);
+    }).detach();
+#endif
+
     std::string line;
     if (!std::getline(std::cin, line) || line.empty()) {
         std::cerr << "no request on stdin\n";

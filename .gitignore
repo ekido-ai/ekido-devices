@@ -21,3 +21,4 @@ __pycache__/
 /windows/assets/fonts/satoshi.ttf
 /mac/target
 /mac/engine/build
+/mac/fonts

@@ -1,5 +1,7 @@
 # The Windows app's engine helper, built for Metal. One source, so both desktops answer the same way.
 cmake_minimum_required(VERSION 3.22)
+# The oldest macOS llama.cpp is made for (its build-xcframework.sh). Without it the engine starts on this Mac's version or newer only.
+set(CMAKE_OSX_DEPLOYMENT_TARGET 13.3 CACHE STRING "")
 project(ekido_mac_engine CXX C)
 
 include(FetchContent)

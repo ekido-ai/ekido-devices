@@ -283,6 +283,43 @@ const TABLE: &[(&str, &str)] = &[
         "This removes your account for good. Type DELETE, then press the button.",
         "इससे खाता हमेशा के लिए मिट जाएगा। DELETE लिखें, फिर बटन दबाएँ।",
     ),
+    // Ekido for Mac
+    ("Join with an invite code", "इनवाइट कोड से जुड़ें"),
+    (
+        "Your Mac answers rows for AI runs while it is plugged in, and you earn.",
+        "चार्जर लगा रहने पर आपका Mac AI के सवालों के जवाब देता है, और आप कमाते हैं।",
+    ),
+    ("Joining…", "जुड़ रहा है…"),
+    ("Checking the model", "मॉडल की जाँच"),
+    ("Answering", "जवाब दे रहा है"),
+    ("Sending the answers", "जवाब भेज रहा है"),
+    ("Paused — too warm", "रुका हुआ — बहुत गर्म है"),
+    (
+        "Closing this window doesn't stop Ekido. Quit it to stop.",
+        "खिड़की बंद करने से Ekido नहीं रुकता। रोकने के लिए Quit करें।",
+    ),
+    (
+        "macOS didn't give Ekido its key. Press Start and choose Always Allow.",
+        "macOS ने Ekido को उसकी कुंजी नहीं दी। Start दबाएँ और Always Allow चुनें।",
+    ),
+    (
+        "Ekido is already open on this Mac.",
+        "Ekido इस Mac पर पहले से खुला है।",
+    ),
+    ("Enter your invite code.", "अपना इनवाइट कोड डालें।"),
+    (
+        "That invite code isn't valid or was already used.",
+        "यह इनवाइट कोड सही नहीं है या पहले इस्तेमाल हो चुका है।",
+    ),
+    (
+        "Could not reach bulk server.",
+        "Ekido के सर्वर से बात नहीं हो पाई।",
+    ),
+    ("Could not send bulk result.", "जवाब नहीं भेजे जा सके।"),
+    (
+        "That piece's deadline passed before it could finish.",
+        "हिस्सा पूरा होने से पहले उसका समय निकल गया।",
+    ),
 ];
 
 #[cfg(test)]
