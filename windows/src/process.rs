@@ -148,12 +148,14 @@ where
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
+    // Create the Job Object before starting PowerShell so no failure before job setup can orphan it.
+    #[cfg(windows)]
+    let job = JobObject::new().ok_or_else(|| "Could not create Windows Job Object.".to_string())?;
+
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Could not start {}: {e}", script.display()))?;
 
-    #[cfg(windows)]
-    let job = JobObject::new().ok_or_else(|| "Could not create Windows Job Object.".to_string())?;
     // Without the job, stopping would leave Python running on the GPU.
     #[cfg(windows)]
     if !job.assign(&child) {

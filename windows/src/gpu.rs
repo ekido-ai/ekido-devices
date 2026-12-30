@@ -12,6 +12,15 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub enum GpuStatus {
+    Detected(GpuInfo),
+    /// `nvidia-smi` executable was not found on this PC.
+    NoNvidia,
+    /// `nvidia-smi` ran or exists, but querying it failed or returned unparseable output.
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GpuInfo {
     pub name: String,
     pub temp_c: u32,
@@ -38,7 +47,7 @@ impl GpuInfo {
     }
 }
 
-pub fn probe_gpu() -> Option<GpuInfo> {
+pub fn probe_gpu() -> GpuStatus {
     let mut cmd = Command::new("nvidia-smi");
     cmd.args([
         "--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total",
@@ -46,12 +55,19 @@ pub fn probe_gpu() -> Option<GpuInfo> {
     ]);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let output = cmd.output().ok()?;
+    let output = match cmd.output() {
+        Ok(o) => o,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return GpuStatus::NoNvidia,
+        Err(_) => return GpuStatus::Unavailable,
+    };
     if !output.status.success() {
-        return None;
+        return GpuStatus::Unavailable;
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    parse_nvidia_smi(&text)
+    match parse_nvidia_smi(&text) {
+        Some(info) => GpuStatus::Detected(info),
+        None => GpuStatus::Unavailable,
+    }
 }
 
 pub fn parse_nvidia_smi(output: &str) -> Option<GpuInfo> {

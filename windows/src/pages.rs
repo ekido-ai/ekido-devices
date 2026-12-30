@@ -53,6 +53,8 @@ pub struct Hub {
     link_box: Entity<TextInput>,
     team: Entity<TextInput>,
     link_sent: bool,
+    /// Email address that requested the most recent sign-in link (checked on callback like Android).
+    asked_email: Option<String>,
 
     message: Entity<TextInput>,
     turns: Vec<Turn>,
@@ -73,6 +75,10 @@ pub struct Hub {
     answer: Option<String>,
     /// Model key made by this run of the app: (org, key id, secret, mode).
     key: Option<(String, String, String, String)>,
+    /// All temporary prediction keys created during this session, so sign-out revokes every one.
+    temp_keys: Vec<(String, String)>,
+    /// Incremented whenever the signed-in account changes or clears, dropping late background replies.
+    epoch: u64,
     watching: u64,
 }
 
@@ -108,6 +114,7 @@ impl Hub {
             link_box,
             team,
             link_sent: false,
+            asked_email: None,
             message,
             turns: Vec::new(),
             conversation: None,
@@ -123,6 +130,8 @@ impl Hub {
             question,
             answer: None,
             key: None,
+            temp_keys: Vec::new(),
+            epoch: 0,
             watching: 0,
         }
     }
@@ -139,12 +148,17 @@ impl Hub {
         self.error = None;
         self.note = None;
         let client = self.client.clone();
+        let epoch = self.epoch;
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { work(client) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                // Ignore late replies from a signed-out or previous account.
+                if this.epoch != epoch {
+                    return;
+                }
                 this.busy = None;
                 match result {
                     Ok(value) => done(this, value, cx),
@@ -159,7 +173,7 @@ impl Hub {
 
     pub fn failed(&mut self, err: ApiError) {
         if err.status == 401 {
-            self.me = None;
+            self.forget();
             self.error = Some("Please sign in again.".into());
         } else {
             self.error = Some(err.message);
@@ -228,12 +242,14 @@ impl Hub {
             self.error = Some("Type your email address first.".into());
             return cx.notify();
         }
+        let sent_to = email.clone();
         self.run(
             "Sending…",
             cx,
             move |c| c.start_sign_in(&email),
-            |this, (), _| {
+            move |this, (), _| {
                 this.link_sent = true;
+                this.asked_email = Some(sent_to);
             },
         );
     }
@@ -242,23 +258,46 @@ impl Hub {
         self.me.as_ref()?.user_id.clone()
     }
 
+    pub fn user_email(&self) -> Option<String> {
+        self.me.as_ref()?.email.clone()
+    }
+
     pub fn client(&self) -> Client {
         self.client.clone()
     }
 
     pub fn sign_in_with_link(&mut self, raw: String, cx: &mut Context<Self>) {
+        if self.me.is_some() {
+            self.error =
+                Some("Sign out of the current account before opening a sign-in link.".into());
+            return cx.notify();
+        }
         let Some(token) = platform::token_from(&raw) else {
             self.error = Some("That sign-in link wasn't complete.".into());
             return cx.notify();
         };
+        let asked = self.asked_email.clone();
         self.page = Page::Models;
         self.run(
             "Signing in…",
             cx,
             move |c| c.finish_sign_in(&token),
-            |this, me, cx| {
+            move |this, me, cx| {
+                if let Some(expected) = asked.as_deref()
+                    && !me
+                        .email
+                        .as_deref()
+                        .is_some_and(|got| got.eq_ignore_ascii_case(expected))
+                {
+                    let got = me.email.clone().unwrap_or_else(|| "another account".into());
+                    let client = this.client.clone();
+                    std::thread::spawn(move || client.sign_out());
+                    this.forget();
+                    this.error = Some(format!("This link is for {got}, not for {expected}."));
+                    return;
+                }
+                this.forget();
                 this.me = Some(me);
-                this.link_sent = false;
                 Self::clear(&this.link_box, cx);
                 this.load_page(cx);
             },
@@ -270,13 +309,27 @@ impl Hub {
             self.error = Some("Paste the whole link from the email.".into());
             return cx.notify();
         };
+        let asked = self.asked_email.clone();
         self.run(
             "Signing in…",
             cx,
             move |c| c.finish_sign_in(&token),
-            |this, me, cx| {
+            move |this, me, cx| {
+                if let Some(expected) = asked.as_deref()
+                    && !me
+                        .email
+                        .as_deref()
+                        .is_some_and(|got| got.eq_ignore_ascii_case(expected))
+                {
+                    let got = me.email.clone().unwrap_or_else(|| "another account".into());
+                    let client = this.client.clone();
+                    std::thread::spawn(move || client.sign_out());
+                    this.forget();
+                    this.error = Some(format!("This link is for {got}, not for {expected}."));
+                    return;
+                }
+                this.forget();
                 this.me = Some(me);
-                this.link_sent = false;
                 Self::clear(&this.link_box, cx);
                 this.load_page(cx);
             },
@@ -284,21 +337,32 @@ impl Hub {
     }
 
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
-        let key = self.key.take();
+        let mut to_revoke = std::mem::take(&mut self.temp_keys);
+        if let Some((org, id, ..)) = self.key.take()
+            && !to_revoke.contains(&(org.clone(), id.clone()))
+        {
+            to_revoke.push((org, id));
+        }
+        self.forget();
         self.run(
             "Signing out…",
             cx,
             move |c| {
-                let revoke_err = key.and_then(|(org, id, ..)| c.revoke_key(&org, &id).err());
+                let mut errors = Vec::new();
+                for (org, id) in to_revoke {
+                    if let Err(err) = c.revoke_key(&org, &id) {
+                        errors.push(err.message);
+                    }
+                }
                 c.sign_out();
-                Ok(revoke_err)
+                Ok(errors)
             },
-            |this, revoke_err, _| {
-                this.forget();
-                if let Some(err) = revoke_err {
+            |this, errors, _| {
+                if !errors.is_empty() {
                     this.error = Some(format!(
-                        "Signed out, but the temporary key could not be revoked: {}",
-                        err.message
+                        "Signed out, but {} temporary key(s) could not be revoked: {}",
+                        errors.len(),
+                        errors.join("; ")
                     ));
                 }
             },
@@ -306,18 +370,32 @@ impl Hub {
     }
 
     pub fn forget(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
         self.me = None;
+        self.busy = None;
+        self.note = None;
+        self.confirm = None;
         self.details = Details::default();
         self.new_key = None;
+        self.typing = false;
         self.typed.clear();
         self.turns.clear();
         self.conversation = None;
+        self.recipes.clear();
+        self.recipe = None;
         self.jobs.clear();
         self.job = None;
+        self.answer = None;
+        self.key = None;
+        self.temp_keys.clear();
         self.quote = None;
         self.dataset = None;
         self.waiting = None;
         self.file = None;
+        self.keep_original = false;
+        self.watching = self.watching.wrapping_add(1);
+        self.link_sent = false;
+        self.asked_email = None;
     }
 
     fn create_team(&mut self, cx: &mut Context<Self>) {
@@ -498,6 +576,7 @@ impl Hub {
         } else {
             self.recipe = None;
             self.file = None;
+            self.keep_original = false;
         }
         self.error = None;
         cx.notify();
@@ -522,11 +601,15 @@ impl Hub {
             };
             let _ = this.update(cx, |this, cx| {
                 this.file = None;
+                this.keep_original = false;
                 this.run(
                     "Reading the file…",
                     cx,
                     move |_| platform::prepare(&path, &recipe),
-                    |this, prepared, _| this.file = Some(prepared),
+                    |this, prepared, _| {
+                        this.keep_original = false;
+                        this.file = Some(prepared);
+                    },
                 );
             });
         })
@@ -538,6 +621,7 @@ impl Hub {
             return;
         };
         self.file = None;
+        self.keep_original = false;
         self.run(
             "Reading the sample…",
             cx,
@@ -547,7 +631,10 @@ impl Hub {
                     .map_err(|_| ApiError::local("Couldn't write the sample file."))?;
                 platform::prepare(&path, &recipe)
             },
-            |this, prepared, _| this.file = Some(prepared),
+            |this, prepared, _| {
+                this.keep_original = false;
+                this.file = Some(prepared);
+            },
         );
     }
 
@@ -560,6 +647,7 @@ impl Hub {
         }
         self.typed.push((example, answer));
         self.file = None;
+        self.keep_original = false;
         self.error = None;
         Self::clear(&self.example, cx);
         Self::clear(&self.example_answer, cx);
@@ -571,11 +659,15 @@ impl Hub {
             return;
         };
         let typed = self.typed.clone();
+        self.keep_original = false;
         self.run(
             "Checking the examples…",
             cx,
             move |_| platform::prepare_typed(&typed, &recipe),
-            |this, prepared, _| this.file = Some(prepared),
+            |this, prepared, _| {
+                this.keep_original = false;
+                this.file = Some(prepared);
+            },
         );
     }
 
@@ -764,7 +856,7 @@ impl Hub {
             }
             let mut how = list.child(grid).child(title("How it works").mt(px(8.)));
             for line in [
-                "1. Bring 40 or more examples, each with the right answer.",
+                "1. Bring 100 or more examples, each with the right answer.",
                 "2. See the price and pay. The money is held, not spent.",
                 "3. Idle computers train your model. If one stops, the next carries on.",
                 "4. Separate checkers test it. If it misses the bar, you get everything back.",
@@ -1097,6 +1189,10 @@ impl Hub {
                 Ok((key, answer))
             },
             |this, (key, answer), _| {
+                let pair = (key.0.clone(), key.1.clone());
+                if !this.temp_keys.contains(&pair) {
+                    this.temp_keys.push(pair);
+                }
                 this.key = Some(key);
                 match answer {
                     Ok(text) => this.answer = Some(text),

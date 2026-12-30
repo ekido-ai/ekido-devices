@@ -48,7 +48,7 @@ impl AppContext {
         let earnings = EarningsSummary::load(&paths.earnings_cache);
         let kit_installed = paths.is_kit_installed();
         let start_with_windows = shell::is_start_with_windows();
-        let device_linked = paths.device_linked_file().is_file();
+        let device_linked = false; // Checked against the active signed-in account and provider wallet.
         Ok(Self {
             state: Arc::new(Mutex::new(InnerState::new(
                 settings,
@@ -133,12 +133,41 @@ impl AppContext {
         Ok(())
     }
 
-    /// Links this PC once to the signed-in account using `account.ps1 link --user-id <id>`.
-    /// Skips silently if already linked or if `account.ps1` isn't in the installed kit yet.
+    /// Returns whether `user_id` and the current provider wallet are recorded as linked.
+    pub fn is_linked_for(&self, user_id: &str) -> bool {
+        let wallet = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+            .wallet_address
+            .clone();
+        let Some(wallet) = wallet else {
+            return false;
+        };
+        read_linked_record(&self.paths.device_linked_file())
+            .is_some_and(|(u, w)| u == user_id && w.eq_ignore_ascii_case(&wallet))
+    }
+
+    pub fn sync_linked_state(&self, user_id: Option<&str>) {
+        let linked = user_id.is_some_and(|uid| self.is_linked_for(uid));
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        g.device_linked = linked;
+    }
+
+    /// Links this PC to the signed-in account using `account.ps1 link --user-id <id>`.
+    /// Records both `user_id` and provider `wallet_address` so another account never appears linked.
     pub fn link_device_once(&self, user_id: &str, client: &crate::platform::Client) {
-        if self.paths.device_linked_file().is_file() || !self.paths.is_kit_installed() {
+        if self.is_linked_for(user_id) || !self.paths.is_kit_installed() {
             return;
         }
+        let wallet = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+            .wallet_address
+            .clone();
         let body = match earnings::sign_device_link(
             &self.paths.account_script(),
             &self.paths.kit_dir(),
@@ -154,7 +183,9 @@ impl AppContext {
         };
         match client.link_device(&body) {
             Ok(()) => {
-                let _ = std::fs::write(self.paths.device_linked_file(), b"linked\n");
+                if let Some(wallet) = wallet {
+                    write_linked_record(&self.paths.device_linked_file(), user_id, &wallet);
+                }
                 let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 g.device_linked = true;
                 g.push_log("Linked this PC to your Ekido account.");
@@ -620,6 +651,27 @@ fn last_error_line(logs: &VecDeque<String>) -> Option<&str> {
         })
         .or_else(|| logs.iter().rev().find(|line| useful(line)))
         .map(|s| s.trim())
+}
+
+fn read_linked_record(path: &std::path::Path) -> Option<(String, String)> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let user = val.get("user_id")?.as_str()?.to_string();
+    let wallet = val.get("wallet_address")?.as_str()?.to_string();
+    (!user.is_empty() && !wallet.is_empty()).then_some((user, wallet))
+}
+
+fn write_linked_record(path: &std::path::Path, user_id: &str, wallet_address: &str) {
+    let body = serde_json::json!({
+        "user_id": user_id,
+        "wallet_address": wallet_address,
+    });
+    if let Ok(text) = serde_json::to_string(&body) {
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
 }
 
 fn exit_error(prefix: &str, code: Option<i32>, suffix: &str, logs: &VecDeque<String>) -> String {

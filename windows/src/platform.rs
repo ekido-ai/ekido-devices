@@ -894,7 +894,7 @@ pub fn rupees(paise: u64) -> String {
 }
 
 /// Windows DPAPI: encrypts for the signed-in Windows user only.
-mod dpapi {
+pub(crate) mod dpapi {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,

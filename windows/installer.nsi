@@ -9,6 +9,7 @@ SetCompressor /SOLID lzma
 !define MUI_ICON "icons\icon.ico"
 !define MUI_UNICON "icons\icon.ico"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Ekido"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "Ekido will be removed from this folder. Downloaded kit files and models (~7 GB) in $LOCALAPPDATA\Ekido can be kept or removed on the next step. Your wallet key in your user folder (.ekido\provider.key) is never removed."
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
@@ -20,9 +21,30 @@ SetCompressor /SOLID lzma
 
 !insertmacro MUI_LANGUAGE "English"
 
+!macro CheckNotRunning PREFIX
+  ${PREFIX}retry_check:
+    System::Call 'user32::FindWindowW(w "EkidoTray", p 0) p .r0'
+    IntCmp $0 0 ${PREFIX}not_running
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
+      "Ekido is still running beside the clock.$\r$\n$\r$\nRight-click its tray icon and choose Quit Ekido, then click Retry." \
+      IDRETRY ${PREFIX}retry_check
+    Abort
+  ${PREFIX}not_running:
+!macroend
+
+Function .onInit
+  !insertmacro CheckNotRunning ""
+FunctionEnd
+
+Function un.onInit
+  !insertmacro CheckNotRunning "un_"
+FunctionEnd
+
 Section "Ekido"
   SetOutPath "$INSTDIR"
   File "target\release\ekido-windows.exe"
+  CreateDirectory "$INSTDIR\fonts"
+  File /oname=fonts\satoshi.ttf "assets\fonts\satoshi.ttf"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\Ekido"
@@ -44,8 +66,22 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Ekido\Ekido.lnk"
   Delete "$SMPROGRAMS\Ekido\Uninstall Ekido.lnk"
   RMDir "$SMPROGRAMS\Ekido"
+  Delete "$INSTDIR\fonts\satoshi.ttf"
+  RMDir "$INSTDIR\fonts"
   Delete "$INSTDIR\ekido-windows.exe"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINST_KEY}"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Ekido"
+  DeleteRegKey HKCU "Software\Classes\ekido"
+
+  IfSilent skip_data
+  StrCmp "$LOCALAPPDATA" "" skip_data
+  IfFileExists "$LOCALAPPDATA\Ekido\*.*" 0 skip_data
+  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \
+    "Also remove Ekido's downloaded kit, models, and local settings in $LOCALAPPDATA\Ekido (about 7 GB)?$\r$\n$\r$\nYour wallet key in your user folder (.ekido\provider.key) is kept safe and never removed." \
+    IDYES remove_data IDNO skip_data
+remove_data:
+  RMDir /r "$LOCALAPPDATA\Ekido"
+skip_data:
 SectionEnd
