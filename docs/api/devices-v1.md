@@ -41,7 +41,7 @@ There is no password or session token. The server sends `Date`; an app whose clo
 | `POST /v1/work/{piece_id}/result` | `PieceResult` | 200 `{"accepted": true}` |
 | `POST /v1/work/{piece_id}/release` | `Release` | 204. The phone gives the piece back early |
 
-After a 204 the app waits: 30 seconds, then longer each time, up to 10 minutes.
+After a 204 the app waits: 30 seconds, then longer each time, up to 2 minutes.
 
 ## A piece
 
