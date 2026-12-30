@@ -18,5 +18,7 @@ Against the stand-in: `node ../fake/phones.mjs prompts.json model.gguf`, then `E
 ## Where it stands
 
 - Works: tests, the engine builds with Metal, joining the stand-in as `mac`.
-- Not tried yet: taking a piece and sending answers, a real model, the live service.
+- The engine answers 16 rows on an M2 on battery with Qwen2.5 0.5B Instruct Q4_K_M: 2048 tokens in 51.4 s, model loading included. Every row ran to the
+  128-token limit: this is the untrained base model. Whether its answers match what phones give for the same prompts is not checked.
+- Not tried yet: taking a piece and sending answers, the live model, the live service.
 - Still to do: the window (start, pause, what it is doing, what it earned), and releasing a piece when the app is quit.
