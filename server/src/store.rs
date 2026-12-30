@@ -48,6 +48,8 @@ pub struct RunView {
     pub status: String,
     pub rows_total: i32,
     pub rows_done: i64,
+    /// Answered once, and waiting for a different device to do them again as a check.
+    pub rows_to_check: i64,
     pub error: Option<String>,
 }
 
@@ -374,7 +376,9 @@ impl Store {
         lock(&tx).await?;
         sweep(&tx).await?;
         let r = tx.query_opt(
-            "SELECT r.status, r.rows_total, r.error, coalesce(sum(p.row_count) FILTER (WHERE p.answers IS NOT NULL), 0)::bigint \
+            "SELECT r.status, r.rows_total, r.error, coalesce(sum(p.row_count) FILTER (WHERE p.answers IS NOT NULL), 0)::bigint, \
+                    coalesce(sum(p.row_count) FILTER (WHERE p.answers IS NULL AND EXISTS \
+                        (SELECT 1 FROM attempts a WHERE a.piece_id = p.id AND a.state = 'returned')), 0)::bigint \
              FROM runs r LEFT JOIN pieces p ON p.run_id = r.id WHERE r.id = $1 GROUP BY r.id",
             &[&id],
         ).await?.ok_or_else(ApiError::not_found)?;
@@ -385,6 +389,7 @@ impl Store {
             rows_total: r.get(1),
             error: r.get(2),
             rows_done: r.get(3),
+            rows_to_check: r.get(4),
         })
     }
 

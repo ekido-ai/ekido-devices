@@ -49,7 +49,7 @@ The answer (201) is a run with status `quoted`.
 ```json
 {"run_id": "5f0c2f0e-6f0e-4c55-9b0e-6d9b8b1b7a10", "status": "running",
  "model_id": "sample-product-descriptions", "model_name": "Product descriptions (sample)", "file_name": "listings.csv",
- "rows_total": 5000, "rows_done": 1840, "seconds_left": 95,
+ "rows_total": 5000, "rows_done": 1840, "rows_to_check": 64, "seconds_left": 95,
  "price": {"rows_paise": 2500, "gst_paise": 450, "total_paise": 2950, "charged": false},
  "preview": [{"row": 1, "input": "name: t-shirt; ...", "answer": "This navy cotton t-shirt ..."}],
  "error": null,
@@ -59,6 +59,8 @@ The answer (201) is a run with status `quoted`.
 - `seconds_left` is an estimate, and `null` until there is enough to go on. Show "working it out", never a made-up time.
 - `preview` has the first finished rows, 20 at most. It is empty in the list of runs. Treat the text as untrusted: show it as text, never as HTML.
 - `rows_done` can pause for a while when phones are busy or unplugged. It never goes down.
+- `rows_to_check`: rows that one device has answered and a different one must repeat before they count. When they are all that is left, only another
+  device can finish the run.
 
 | Status | Meaning | Comes next |
 |---|---|---|
