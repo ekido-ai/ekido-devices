@@ -158,6 +158,66 @@ pub fn clear_pending_result(path: &Path) {
     let _ = fs::remove_file(path);
 }
 
+const MAX_SAVED_ROUNDS: usize = 24;
+
+/// One completed, server-accepted bulk round saved locally for the speed chart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkRound {
+    pub at_unix: u64,
+    pub rows: u32,
+    pub tokens: u32,
+    pub milliseconds: u64,
+}
+
+impl BulkRound {
+    pub fn tokens_per_sec(&self) -> u32 {
+        if self.milliseconds == 0 {
+            return 0;
+        }
+        ((u64::from(self.tokens) * 1_000) / self.milliseconds) as u32
+    }
+
+    pub fn formatted_time(&self) -> String {
+        use chrono::{Local, TimeZone};
+        Local
+            .timestamp_opt(self.at_unix as i64, 0)
+            .single()
+            .map(|dt| dt.format("%-d %b, %-I:%M %P").to_string())
+            .unwrap_or_default()
+    }
+}
+
+pub fn load_rounds(path: &Path) -> Vec<BulkRound> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<BulkRound>>(&s).ok())
+        .map(|mut v| {
+            if v.len() > MAX_SAVED_ROUNDS {
+                let drop_n = v.len() - MAX_SAVED_ROUNDS;
+                v.drain(0..drop_n);
+            }
+            v
+        })
+        .unwrap_or_default()
+}
+
+pub fn record_round(path: &Path, rounds: &mut Vec<BulkRound>, round: BulkRound) {
+    rounds.push(round);
+    if rounds.len() > MAX_SAVED_ROUNDS {
+        let drop_n = rounds.len() - MAX_SAVED_ROUNDS;
+        rounds.drain(0..drop_n);
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(rounds) {
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, json).is_ok() {
+            let _ = fs::rename(&tmp, path);
+        }
+    }
+}
+
 /// Current bulk worker status shown in the Earn screen.
 /// Earnings stay `None` ("₹—") until a real `GET /v1/devices/me` succeeds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -177,6 +237,7 @@ pub struct BulkSnapshot {
     pub total_pieces: Option<u32>,
     pub today_rows: Option<u32>,
     pub total_rows: Option<u32>,
+    pub rounds: Vec<BulkRound>,
     pub error: Option<String>,
 }
 
@@ -198,6 +259,7 @@ impl Default for BulkSnapshot {
             total_pieces: None,
             today_rows: None,
             total_rows: None,
+            rounds: Vec::new(),
             error: None,
         }
     }
@@ -223,10 +285,24 @@ impl BulkSnapshot {
             .unwrap_or_else(|| "₹—".to_string())
     }
 
+    pub fn week_label(&self) -> String {
+        self.week_milli_paise
+            .map(format_milli_paise)
+            .unwrap_or_else(|| "₹—".to_string())
+    }
+
     pub fn total_label(&self) -> String {
         self.total_milli_paise
             .map(format_milli_paise)
             .unwrap_or_else(|| "₹—".to_string())
+    }
+
+    pub fn best_tokens_per_sec(&self) -> u32 {
+        self.rounds
+            .iter()
+            .map(BulkRound::tokens_per_sec)
+            .max()
+            .unwrap_or(0)
     }
 }
 
@@ -2233,5 +2309,44 @@ mod tests {
         assert!(!result_is_accepted(r#"{}"#));
         assert!(!result_is_accepted("ok"));
         assert!(!result_is_accepted(""));
+    }
+
+    #[test]
+    fn round_history_persists_caps_and_computes_speed() {
+        let dir = std::env::temp_dir().join(format!("ekido-rounds-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let file = dir.join("rounds.json");
+        let mut rounds = Vec::new();
+        for i in 0..30u64 {
+            record_round(
+                &file,
+                &mut rounds,
+                BulkRound {
+                    at_unix: 1_767_170_000 + i,
+                    rows: 16,
+                    tokens: 320,
+                    milliseconds: 10_000,
+                },
+            );
+        }
+        assert_eq!(rounds.len(), MAX_SAVED_ROUNDS);
+        assert_eq!(rounds[0].tokens_per_sec(), 32);
+        let reloaded = load_rounds(&file);
+        assert_eq!(reloaded.len(), MAX_SAVED_ROUNDS);
+        let mut snap = BulkSnapshot {
+            rounds: reloaded,
+            week_milli_paise: Some(212_000),
+            ..BulkSnapshot::default()
+        };
+        assert_eq!(snap.week_label(), "₹2.12");
+        assert_eq!(snap.best_tokens_per_sec(), 32);
+        snap.rounds.push(BulkRound {
+            at_unix: 1_767_170_100,
+            rows: 16,
+            tokens: 400,
+            milliseconds: 10_000,
+        });
+        assert_eq!(snap.best_tokens_per_sec(), 40);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -76,7 +76,13 @@ const TABLE: &[(&str, &str)] = &[
     ("Earnings", "कमाई का हिसाब"),
     ("Refresh", "ताज़ा करें"),
     ("Today", "आज"),
+    ("This week", "इस हफ़्ते"),
     ("All time", "अब तक"),
+    ("Speed of the last rounds", "पिछले राउंड की रफ़्तार"),
+    (
+        "No completed bulk rounds yet.",
+        "अभी कोई बल्क राउंड पूरा नहीं हुआ।",
+    ),
     ("Last 1,000 payouts", "पिछले 1,000 भुगतान"),
     ("Couldn't check earnings", "कमाई की जाँच नहीं हो सकी"),
     ("GPU information unavailable", "GPU जानकारी उपलब्ध नहीं है"),

@@ -111,6 +111,7 @@ impl AppContext {
                     needs_reregister,
                     status,
                     error,
+                    rounds: bulk::load_rounds(&paths.rounds_file()),
                     ..BulkSnapshot::default()
                 }
             }
@@ -971,10 +972,21 @@ fn bulk_loop(ctx: AppContext) {
                     ) {
                         SubmitOutcome::Accepted => {
                             let label = p.label.clone();
+                            let round = bulk::BulkRound {
+                                at_unix: now_unix(),
+                                rows: p.result.answers.len() as u32,
+                                tokens: p
+                                    .result
+                                    .answers
+                                    .iter()
+                                    .fold(0u32, |acc, a| acc.saturating_add(a.tokens)),
+                                milliseconds: p.result.milliseconds,
+                            };
                             bulk::clear_pending_result(&ctx.paths.pending_result_file());
                             pending = None;
                             backoff_secs = 0;
                             let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                            bulk::record_round(&ctx.paths.rounds_file(), &mut g.bulk.rounds, round);
                             g.bulk.active_label = None;
                             g.bulk.error = None;
                             g.bulk.status = "Piece sent — checking earnings".to_string();

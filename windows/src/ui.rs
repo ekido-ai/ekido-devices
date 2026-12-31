@@ -941,6 +941,7 @@ impl Ekido {
                 );
         } else {
             let today_label = bulk.today_label();
+            let week_label = bulk.week_label();
             let total_label = bulk.total_label();
             let pieces_text = bulk
                 .total_pieces
@@ -950,6 +951,29 @@ impl Ekido {
                 .total_rows
                 .map(|n| n.to_string())
                 .unwrap_or_else(|| "—".to_string());
+            let stat_tile = |label: &'static str, value: String| {
+                div()
+                    .flex_1()
+                    .p(px(10.))
+                    .rounded(px(10.))
+                    .bg(rgb(p.surface))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(p.muted))
+                            .child(SharedString::from(tr(label))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.text))
+                            .child(value),
+                    )
+            };
             card = card
                 .child(
                     div()
@@ -964,53 +988,10 @@ impl Ekido {
                 .child(
                     div()
                         .flex()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .p(px(10.))
-                                .rounded(px(10.))
-                                .bg(rgb(p.surface))
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(p.muted))
-                                        .child(SharedString::from(tr("Today"))),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(18.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(p.text))
-                                        .child(today_label),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .p(px(10.))
-                                .rounded(px(10.))
-                                .bg(rgb(p.surface))
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(p.muted))
-                                        .child(SharedString::from(tr("All time"))),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(18.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(p.text))
-                                        .child(total_label),
-                                ),
-                        ),
+                        .gap(px(8.))
+                        .child(stat_tile("Today", today_label))
+                        .child(stat_tile("This week", week_label))
+                        .child(stat_tile("All time", total_label)),
                 )
                 .child(
                     div()
@@ -1021,6 +1002,86 @@ impl Ekido {
                             tr("Test money · Training comes first")
                         )),
                 );
+
+            if !bulk.rounds.is_empty() {
+                let best = bulk.best_tokens_per_sec().max(1);
+                let count = bulk.rounds.len();
+                let mut bars = div().flex().items_end().gap(px(4.)).h(px(64.)).w_full();
+                for (idx, r) in bulk.rounds.iter().enumerate() {
+                    let ratio = (r.tokens_per_sec() as f32 / best as f32).clamp(0.12, 1.0);
+                    let is_latest = idx + 1 == count;
+                    bars = bars.child(
+                        div()
+                            .flex_1()
+                            .h(px(64. * ratio))
+                            .rounded(px(3.))
+                            .bg(rgb(if is_latest { p.accent } else { p.border })),
+                    );
+                }
+                let mut recent = div().flex().flex_col().gap(px(4.));
+                for r in bulk.rounds.iter().rev().take(5) {
+                    let tps = r.tokens_per_sec();
+                    let time_str = r.formatted_time();
+                    let left = if time_str.is_empty() {
+                        format!("{} rows done", r.rows)
+                    } else {
+                        format!("{} rows done · {time_str}", r.rows)
+                    };
+                    recent = recent.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(11.5))
+                            .child(div().text_color(rgb(p.text)).child(left))
+                            .child(
+                                div()
+                                    .text_color(rgb(p.muted))
+                                    .child(format!("{tps} tokens/s")),
+                            ),
+                    );
+                }
+                card = card.child(
+                    div()
+                        .p(px(10.))
+                        .rounded(px(10.))
+                        .bg(rgb(p.surface))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.muted))
+                                        .child(SharedString::from(tr("Speed of the last rounds"))),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(p.text))
+                                        .child(format!(
+                                            "Best: {} tokens/s",
+                                            bulk.best_tokens_per_sec()
+                                        )),
+                                ),
+                        )
+                        .child(bars)
+                        .child(recent),
+                );
+            } else {
+                card = card.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(p.muted))
+                        .child(SharedString::from(tr("No completed bulk rounds yet."))),
+                );
+            }
         }
 
         if let Some(err) = bulk.error.clone() {

@@ -75,6 +75,10 @@ impl AppPaths {
         self.data_dir.join("pending-result.bin")
     }
 
+    pub fn rounds_file(&self) -> PathBuf {
+        self.data_dir.join("rounds.json")
+    }
+
     pub fn is_kit_installed(&self) -> bool {
         is_kit_installed_at(&self.kit_dir())
     }
