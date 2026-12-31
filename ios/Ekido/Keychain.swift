@@ -25,9 +25,17 @@ enum Keychain {
         }
     }
 
-    static func remove(_ name: String) { SecItemDelete(query(name) as CFDictionary) }
+    static func remove(_ name: String) throws { try gone(query(name)) }
 
-    static func forgetAll() {
-        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "xyz.ekido.app"] as CFDictionary)
+    static func forgetAll() throws { try gone([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "xyz.ekido.app"]) }
+
+    /// The tests let this refuse.
+    static var delete: (CFDictionary) -> OSStatus = SecItemDelete
+
+    private static func gone(_ what: [String: Any]) throws {
+        let status = delete(what as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw Trouble(status: 0, code: "KEYCHAIN_\(status)", message: String(localized: "This iPhone couldn't remove your sign-in. Try again."))
+        }
     }
 }

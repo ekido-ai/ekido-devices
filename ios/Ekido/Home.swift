@@ -34,17 +34,18 @@ struct Work: View {
     @State private var models: [Job] = []
     @State private var problem: String?
     @State private var deleting = false
+    @State private var open: [Job] = []
 
     var body: some View {
         @Bindable var account = account
-        NavigationStack {
+        NavigationStack(path: $open) {
             List {
                 if let problem { Text(problem).foregroundStyle(.red) }
                 if let jobs {
                     Section("Jobs") {
-                        let open = jobs.filter { !$0.ready }  // a finished model is listed once, below
-                        if open.isEmpty { Text(jobs.isEmpty ? "No jobs yet. Train a model on ekido.xyz and follow it here." : "Nothing is running.").foregroundStyle(.secondary) }
-                        ForEach(open) { row($0) }
+                        let others = jobs.filter { !$0.ready }  // a finished model is listed once, below
+                        if others.isEmpty { Text(jobs.isEmpty ? "No jobs yet. Train a model on ekido.xyz and follow it here." : "Nothing is running.").foregroundStyle(.secondary) }
+                        ForEach(others) { row($0) }
                     }
                     Section("Models") {
                         if models.isEmpty { Text("No finished model yet.").foregroundStyle(.secondary) }
@@ -63,10 +64,6 @@ struct Work: View {
                 guard phase == .active else { return }
                 await keepLooking(every: 10) { try await load(); return true }
             }
-            .onChange(of: account.team?.id) { before, _ in
-                (jobs, models) = (nil, [])
-                if before != nil { Task { try? await load() } }
-            }
             .sheet(isPresented: $deleting) { DeleteAccount() }
             .toolbar {
                 Menu {
@@ -74,10 +71,15 @@ struct Work: View {
                         Picker("Team", selection: $account.teamId) { ForEach(teams) { Text($0.name).tag(Optional($0.id)) } }
                     }
                     if let email = account.person?.email { Text(email) }
-                    Button("Sign out", action: account.signOut)
+                    Button("Sign out") { do { try account.signOut() } catch { problem = error.localizedDescription } }
                     Button("Delete my account", role: .destructive) { deleting = true }
                 } label: { Image(systemName: "person.circle").accessibilityLabel("Account") }
             }
+        }
+        // Another team, or none: what is open belongs to the old one.
+        .onChange(of: account.team?.id) { before, _ in
+            (jobs, models, open) = (nil, [], [])
+            if before != nil { Task { try? await load() } }
         }
     }
 
@@ -157,6 +159,7 @@ struct JobPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { tries += 1 }
         .task(id: Look(phase: phase, tries: tries)) { if phase == .active { await keepLooking(every: 5, look) } }
+        .task(id: phase) { if phase == .active { try? await account.refresh() } }  // the team or the role may have changed
     }
 
     /// Says whether something can still change.
@@ -168,6 +171,8 @@ struct JobPage: View {
         } catch let error where !(error is CancellationError) {
             account.failed(error)
             problem = error.localizedDescription
+            // The server doesn't know a job of a team this person has left. Then the teams have changed, and that closes this page.
+            if (error as? Trouble)?.status == 404 { try? await account.refresh() }
             throw error
         }
     }
@@ -185,9 +190,9 @@ struct AskModel: View {
     var body: some View {
         let example = exampleInput(task: job.recipeId)
         let tooLong = modelPrompt(task: job.recipeId, value: text).utf8.count > Platform.longestQuestion
-        let hasKey = account.hasKey(for: job)
+        let manages = account.team?.manages == true
         Section {
-            if hasKey || account.team?.manages != false {
+            if manages {
                 TextField("Your text", text: $text, prompt: example.isEmpty ? nil : Text(verbatim: example), axis: .vertical).lineLimit(3...8)
                 BigButton(title: "Ask your model", busy: asking != nil) { ask(example) }.disabled(tooLong)
             } else {
@@ -198,7 +203,7 @@ struct AskModel: View {
         } footer: {
             if tooLong { Text("This is too long for the model. Make it shorter.").foregroundStyle(.red) }
             else if let problem { Text(problem).foregroundStyle(.red) }
-            else if !hasKey && account.team?.manages != false {
+            else if manages && !account.hasKey(for: job) {
                 Text("The first question makes an API key for your team, named “Ekido iPhone app”. It can only ask your models, and you can revoke it on ekido.xyz.")
             }
         }
@@ -246,7 +251,7 @@ struct MyDevices: View {
                     }
                     Section("Devices") {
                         if found.devices.isEmpty {
-                            Text("No devices yet. Open the Ekido app on your phone or computer and sign in there. It adds itself to your account, and what it earns shows here.").foregroundStyle(.secondary)
+                            Text("No devices yet. Open the Ekido app on your phone or computer and sign in there. A phone links itself to your account; on a computer you confirm it. What they earn shows here.").foregroundStyle(.secondary)
                         }
                         ForEach(found.devices) { device in
                             VStack(alignment: .leading, spacing: 4) {

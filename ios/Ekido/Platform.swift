@@ -110,8 +110,9 @@ struct Devices: Decodable {
 }
 
 /// The server counts in thousandths of a paisa: 100,000 of them are a rupee.
+/// Sixteen short answers earn less than a paisa, so small amounts show every decimal they have, like the other apps.
 func rupees(milliPaise: Int) -> String {
-    (Double(milliPaise) / 100_000).formatted(.currency(code: "INR").locale(Locale(identifier: "en_IN")))
+    (Decimal(milliPaise) / 100_000).formatted(.currency(code: "INR").locale(Locale(identifier: "en_IN")).precision(.fractionLength(2...5)))
 }
 
 /// A model was trained on its task's own prompt, so a plain sentence is put into that shape (the site does the same: try-model.ts).
@@ -212,13 +213,22 @@ final class Platform {
         _ = try await data("POST", "/auth/email/start", ["email": email])
     }
 
-    func signIn(email: String, code: SignInCode) async throws -> Person {
+    /// Who signed in, and their session. It is only kept by `keep`, after a look at who that is. No other answer brings a session: one could come
+    /// after the sign-out.
+    func signIn(email: String, code: SignInCode) async throws -> (person: Person, session: String) {
         let sent = switch code {
         case .digits(let digits): ["email": email, "code": digits]
         case .link(let token): ["token": token]
         }
-        return try await get("POST", "/auth/email/verify", sent)
+        let (answer, response) = try await data("POST", "/auth/email/verify", sent)
+        let person: Person = try read(answer)
+        let cookies = HTTPCookie.cookies(withResponseHeaderFields: response.allHeaderFields as? [String: String] ?? [:], for: Self.site)
+        // The server takes a session away with an empty value in quotes, and the quotes are read as part of it.
+        guard let session = cookies.first(where: { $0.name == Self.cookie })?.value, session.contains(where: { $0 != "\"" }) else { throw Self.unreadable }
+        return (person, session)
     }
+
+    func keep(_ session: String) throws { try Keychain.write("session", session) }
 
     /// Ends a session that this iPhone has forgotten already.
     func end(_ session: String) async { _ = try? await data("POST", "/auth/logout", session: session) }
@@ -248,13 +258,18 @@ final class Platform {
     }
 
     private func get<T: Decodable>(_ method: String, _ path: String, _ body: [String: Any]? = nil, key: String? = nil) async throws -> T {
-        let answer = try await data(method, path, body, key: key)
-        do { return try Self.decoder.decode(T.self, from: answer) } catch {
-            throw Trouble(status: 0, code: "UNREADABLE", message: String(localized: "The server's answer couldn't be read. Update the app or try again."))
-        }
+        try read(try await data(method, path, body, key: key).0)
     }
 
-    private func data(_ method: String, _ path: String, _ body: [String: Any]? = nil, key: String? = nil, session old: String? = nil) async throws -> Data {
+    private func read<T: Decodable>(_ answer: Data) throws -> T {
+        do { return try Self.decoder.decode(T.self, from: answer) } catch { throw Self.unreadable }
+    }
+
+    private static var unreadable: Trouble {
+        Trouble(status: 0, code: "UNREADABLE", message: String(localized: "The server's answer couldn't be read. Update the app or try again."))
+    }
+
+    private func data(_ method: String, _ path: String, _ body: [String: Any]? = nil, key: String? = nil, session old: String? = nil) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: URL(string: Self.site.absoluteString + "/sepolia/v1" + path)!)
         request.httpMethod = method
         let sent = key == nil ? old ?? session : nil
@@ -272,14 +287,9 @@ final class Platform {
         guard let http = response as? HTTPURLResponse else { throw Trouble.from(status: 0, body: answer) }
         guard 200..<300 ~= http.statusCode else {
             // The session ended, or was ended elsewhere.
-            if http.statusCode == 401, sent != nil, sent == session { Keychain.remove("session") }
+            if http.statusCode == 401, sent != nil, sent == session { try? Keychain.remove("session") }
             throw Trouble.from(status: http.statusCode, body: answer)
         }
-        // Only a sign-in brings a session. Another answer could come after the sign-out, and must not bring it back.
-        if key == nil, sent == nil, let headers = http.allHeaderFields as? [String: String],
-           let set = HTTPCookie.cookies(withResponseHeaderFields: headers, for: request.url!).first(where: { $0.name == Self.cookie }) {
-            try Keychain.write("session", set.value)
-        }
-        return answer
+        return (answer, http)
     }
 }

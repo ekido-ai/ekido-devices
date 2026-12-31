@@ -47,7 +47,7 @@ final class AccountTests: XCTestCase {
 
     override func setUp() async throws {
         StandIn.reset()
-        Keychain.forgetAll()
+        try Keychain.forgetAll()
         UserDefaults.standard.set(true, forKey: "installed")
         model = try Platform.decoder.decode(Job.self, from: Data(#"{"job_id":"m1","recipe_id":"review-sentiment","stage":"passed","model_ready":true,"serving":"ready","serving_key":"test"}"#.utf8))
         StandIn.answer("GET /me", 200, me)
@@ -56,7 +56,10 @@ final class AccountTests: XCTestCase {
         StandIn.answer(question, 200, #"{"outputs":[" positive"]}"#)
     }
 
-    override func tearDown() async throws { Keychain.forgetAll() }
+    override func tearDown() async throws {
+        Keychain.delete = SecItemDelete
+        try Keychain.forgetAll()
+    }
 
     private func signedIn() async throws -> Account {
         try Keychain.write("session", "s1")
@@ -73,7 +76,7 @@ final class AccountTests: XCTestCase {
 
     /// The server hears of a sign-out a moment later: wait for it, or the next test sees it.
     private func signOut(_ account: Account, _ times: Int = 1) async throws {
-        account.signOut()
+        try account.signOut()
         XCTAssertFalse(account.signedIn)
         XCTAssertNil(account.platform.session)
         try await wait(for: "POST /auth/logout", times)
@@ -168,6 +171,53 @@ final class AccountTests: XCTestCase {
         XCTAssertEqual(StandIn.calls("POST /auth/logout"), ["ekido_session=s9"])
     }
 
+    func testASignInNeedsAPersonAndASession() async throws {
+        let account = Account(platform: Platform(standIn: StandIn.self))
+        for (body, cookie) in [(me, nil), (me, #""""#), ("{}", "s9")] {
+            StandIn.answer("POST /auth/email/verify", 200, body, cookie: cookie)
+            let trouble = await refusal { try await account.signIn(email: "a@b.co", code: .digits("123456")) }
+            XCTAssertEqual(trouble?.code, "UNREADABLE")
+            XCTAssertFalse(account.signedIn)
+            XCTAssertNil(account.platform.session)
+        }
+    }
+
+    func testSignedOutMeansNothingIsStoredAnyMore() async throws {
+        let account = try await signedIn()
+        Keychain.delete = { _ in errSecInteractionNotAllowed }
+        XCTAssertThrowsError(try account.signOut())
+        XCTAssertTrue(account.signedIn)
+        XCTAssertEqual(account.platform.session, "s1")
+        try await wait(for: "POST /auth/logout")  // the server ends it all the same
+        Keychain.delete = SecItemDelete
+        try await signOut(account, 2)
+    }
+
+    func testAnAppInstalledAgainNeverOpensTheOldSession() throws {
+        try Keychain.write("session", "old")
+        UserDefaults.standard.set(false, forKey: "installed")
+        for delete in [{ _ in errSecInteractionNotAllowed }, SecItemDelete] {
+            Keychain.delete = delete
+            let account = Account(platform: Platform(standIn: StandIn.self))
+            account.start()
+            XCTAssertFalse(account.signedIn)
+        }
+        XCTAssertNil(Keychain.read("session"))
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: "installed"))
+    }
+
+    func testSomebodyWhoIsNoLongerAnAdminLosesTheKey() async throws {
+        let account = try await signedIn()
+        _ = try await account.ask(model, "good")
+        XCTAssertTrue(account.hasKey(for: model))
+        StandIn.answer("GET /me", 200, me.replacingOccurrences(of: "owner", with: "member"))
+        try await account.refresh()
+        XCTAssertFalse(account.hasKey(for: model))
+        do { _ = try await account.ask(model, "good"); XCTFail("asked without being allowed") } catch { XCTAssertTrue(error is CancellationError) }
+        XCTAssertEqual(StandIn.calls(question).count, 1)
+        XCTAssertEqual(StandIn.calls(newKey).count, 1)
+    }
+
     func testAnAccountIsForgottenOnlyAfterTheServerDeletedIt() async throws {
         let account = try await signedIn()
         StandIn.answer("DELETE /me", 409, #"{"error":"JOB_RUNNING","detail":"Your team has 1 job still running."}"#)
@@ -195,8 +245,9 @@ final class AccountTests: XCTestCase {
         try Keychain.write("session", "one")
         try Keychain.write("session", "two")
         XCTAssertEqual(Keychain.read("session"), "two")
-        Keychain.remove("session")
+        try Keychain.remove("session")
         XCTAssertNil(Keychain.read("session"))
+        try Keychain.remove("session")  // what isn't there needs no removing
     }
 
     func testLookingGoesOnOnlyWhileThatCanHelp() async {

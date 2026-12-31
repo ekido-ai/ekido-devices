@@ -14,7 +14,7 @@ struct SignIn: View {
             Form {
                 Section {
                     if sent {
-                        TextField("Six digits", text: $code)
+                        TextField("6 digits or link", text: $code)
                             .keyboardType(.asciiCapableNumberPad)
                             .textContentType(.oneTimeCode)
                             .font(.title.monospacedDigit())

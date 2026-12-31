@@ -11,6 +11,16 @@
         }
       }
     },
+    "6 digits or link" : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "6 अंक या लिंक"
+          }
+        }
+      }
+    },
     "A device" : {
       "localizations" : {
         "hi" : {
@@ -508,12 +518,12 @@
         }
       }
     },
-    "No devices yet. Open the Ekido app on your phone or computer and sign in there. It adds itself to your account, and what it earns shows here." : {
+    "No devices yet. Open the Ekido app on your phone or computer and sign in there. A phone links itself to your account; on a computer you confirm it. What they earn shows here." : {
       "localizations" : {
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "अभी कोई डिवाइस नहीं। अपने फ़ोन या कंप्यूटर पर Ekido ऐप खोलें और वहाँ साइन इन करें। वह खुद आपके अकाउंट से जुड़ जाएगा, और उसकी कमाई यहाँ दिखेगी।"
+            "value" : "अभी कोई डिवाइस नहीं। अपने फ़ोन या कंप्यूटर पर Ekido ऐप खोलें और वहाँ साइन इन करें। फ़ोन खुद आपके अकाउंट से जुड़ जाता है, कंप्यूटर पर आपको पुष्टि करनी होती है। उनकी कमाई यहाँ दिखेगी।"
           }
         }
       }
@@ -688,16 +698,6 @@
         }
       }
     },
-    "Six digits" : {
-      "localizations" : {
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "6 अंक"
-          }
-        }
-      }
-    },
     "Something went wrong. Try again." : {
       "localizations" : {
         "hi" : {
@@ -829,6 +829,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "सर्वर का जवाब पढ़ा नहीं जा सका। ऐप अपडेट करें या फिर कोशिश करें।"
+          }
+        }
+      }
+    },
+    "This iPhone couldn't remove your sign-in. Try again." : {
+      "localizations" : {
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह iPhone आपका साइन-इन हटा नहीं सका। फिर कोशिश करें।"
           }
         }
       }

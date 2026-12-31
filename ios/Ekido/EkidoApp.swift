@@ -63,7 +63,7 @@ final class Account {
     func start() {
         // The Keychain outlives the app: someone who deleted it and installed it again starts signed out.
         if !UserDefaults.standard.bool(forKey: "installed") {
-            Keychain.forgetAll()
+            guard (try? Keychain.forgetAll()) != nil else { return }
             UserDefaults.standard.set(true, forKey: "installed")
         }
         signedIn = platform.session != nil
@@ -75,15 +75,22 @@ final class Account {
             let me = try await platform.me()
             guard session == platform.session else { throw CancellationError() }
             person = me
+            // Somebody who is no longer an owner or admin doesn't keep the team's key either.
+            for team in me.orgs where !team.manages { ["test", "live"].forEach { try? Keychain.remove(keyName(team, $0)) } }
         } catch { failed(error); throw error }
     }
 
     /// With the digits sent to `email`, or with a link. A link for somebody else than the person who typed `email` here is refused.
     func signIn(email: String, code: SignInCode) async throws {
-        let who = try await platform.signIn(email: email, code: code)
-        guard let theirs = who.email, theirs.caseInsensitiveCompare(email) == .orderedSame else {
-            signOut()
-            throw Trouble(status: 0, code: "OTHER_EMAIL", message: String(localized: "This link is for \(who.email ?? "?"), not for \(email)."))
+        let (who, session) = try await platform.signIn(email: email, code: code)
+        do {
+            guard let theirs = who.email, theirs.caseInsensitiveCompare(email) == .orderedSame else {
+                throw Trouble(status: 0, code: "OTHER_EMAIL", message: String(localized: "This link is for \(who.email ?? "?"), not for \(email)."))
+            }
+            try platform.keep(session)
+        } catch {
+            Task { await platform.end(session) }  // nobody here can use it
+            throw error
         }
         person = who
         signedIn = true
@@ -98,8 +105,8 @@ final class Account {
     }
 
     private func answer(of model: Job, to question: String) async throws -> String {
-        guard let team, let name = keyName(for: model) else { throw CancellationError() }
-        let session = platform.session
+        guard let team, team.manages else { throw CancellationError() }
+        let session = platform.session, mode = model.servingKey ?? "test", name = keyName(team, mode)
         /// A key must not be saved or used for somebody else, or for another team.
         func stillHere() throws {
             guard session == platform.session, self.team?.id == team.id, !Task.isCancelled else { throw CancellationError() }
@@ -107,7 +114,7 @@ final class Account {
         do {
             var key = Keychain.read(name)
             if key == nil {
-                key = try await platform.createKey(team: team.id, mode: model.servingKey ?? "test")
+                key = try await platform.createKey(team: team.id, mode: mode)
                 try stillHere()
                 try Keychain.write(name, key!)
             }
@@ -115,36 +122,38 @@ final class Account {
             try stillHere()
             return answer
         } catch let trouble as Trouble {
-            if trouble.code == "INVALID_KEY" { Keychain.remove(name) }  // revoked: the next try makes a new one
+            if trouble.code == "INVALID_KEY" { try? Keychain.remove(name) }  // revoked: the next try makes a new one
             throw trouble
         }
     }
 
-    func hasKey(for model: Job) -> Bool { keyName(for: model).flatMap(Keychain.read) != nil }
+    func hasKey(for model: Job) -> Bool { team.flatMap { Keychain.read(keyName($0, model.servingKey ?? "test")) } != nil }
 
-    private func keyName(for model: Job) -> String? { team.map { "key.\($0.id).\(model.servingKey ?? "test")" } }
+    private func keyName(_ team: Team, _ mode: String) -> String { "key.\(team.id).\(mode)" }
 
     /// Only after the server deleted it. When it refuses, it says why, and nothing changes.
     func deleteAccount() async throws {
         do { try await platform.deleteAccount() } catch { failed(error); throw error }
-        forget()
+        try forget()
     }
 
     /// Shows the sign-in again once the server says the session is over.
     func failed(_ error: Error) {
-        if (error as? Trouble)?.status == 401 && platform.session == nil { forget() }
+        if (error as? Trouble)?.status == 401 && platform.session == nil { try? forget() }
     }
 
-    /// At once, also without a connection. The server hears it afterwards.
-    func signOut() {
+    /// At once, also without a connection. The server hears it afterwards, also when this iPhone couldn't remove the session: then it is worth
+    /// nothing any more.
+    func signOut() throws {
         let session = platform.session
-        forget()
-        if let session { Task { await platform.end(session) } }
+        defer { if let session { Task { await platform.end(session) } } }
+        try forget()
     }
 
-    private func forget() {
+    /// Only says signed out when nothing is stored any more.
+    private func forget() throws {
         open.forEach { $0.cancel() }
-        Keychain.forgetAll()
+        try Keychain.forgetAll()
         person = nil
         teamId = nil
         signedIn = false

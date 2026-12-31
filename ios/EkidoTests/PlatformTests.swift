@@ -30,6 +30,11 @@ final class PlatformTests: XCTestCase {
         XCTAssertEqual(rupees(milliPaise: found.totalMilliPaise), "₹12.50")
     }
 
+    func testSmallMoneyKeepsItsDecimals() {
+        let shown = [0: "₹0.00", 250: "₹0.0025", 1_250: "₹0.0125", 4_000: "₹0.04", 212_500: "₹2.125", 123_456_789: "₹1,234.56789"]
+        for (amount, text) in shown { XCTAssertEqual(rupees(milliPaise: amount), text) }
+    }
+
     func testAPlainSentenceTakesTheTasksShape() {
         XCTAssertEqual(modelPrompt(task: "review-sentiment", value: " good "), "Is this review positive, negative or neutral? Answer with one word.\nReview: good\nSentiment:")
         XCTAssertEqual(modelPrompt(task: nil, value: " hello "), "hello")
