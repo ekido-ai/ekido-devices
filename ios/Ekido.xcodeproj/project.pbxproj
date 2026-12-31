@@ -1,0 +1,32 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		A00000000000000000000001 = {isa = PBXProject; buildConfigurationList = A00000000000000000000020; compatibilityVersion = "Xcode 16.0"; developmentRegion = en; knownRegions = (en, hi, Base); mainGroup = A00000000000000000000002; productRefGroup = A00000000000000000000003; projectDirPath = ""; projectRoot = ""; targets = (A00000000000000000000010, A00000000000000000000011); };
+		A00000000000000000000002 = {isa = PBXGroup; children = (A00000000000000000000004, A00000000000000000000005, A00000000000000000000003); sourceTree = "<group>"; };
+		A00000000000000000000003 = {isa = PBXGroup; name = Products; children = (A00000000000000000000006, A00000000000000000000007); sourceTree = "<group>"; };
+		A00000000000000000000004 = {isa = PBXFileSystemSynchronizedRootGroup; path = Ekido; sourceTree = "<group>"; };
+		A00000000000000000000005 = {isa = PBXFileSystemSynchronizedRootGroup; path = EkidoTests; sourceTree = "<group>"; };
+		A00000000000000000000006 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Ekido.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A00000000000000000000007 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = EkidoTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A00000000000000000000010 = {isa = PBXNativeTarget; name = Ekido; productName = Ekido; productType = "com.apple.product-type.application"; productReference = A00000000000000000000006; buildConfigurationList = A00000000000000000000021; buildPhases = (A00000000000000000000030, A00000000000000000000031); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (A00000000000000000000004); };
+		A00000000000000000000011 = {isa = PBXNativeTarget; name = EkidoTests; productName = EkidoTests; productType = "com.apple.product-type.bundle.unit-test"; productReference = A00000000000000000000007; buildConfigurationList = A00000000000000000000022; buildPhases = (A00000000000000000000032); buildRules = (); dependencies = (A00000000000000000000012); fileSystemSynchronizedGroups = (A00000000000000000000005); };
+		A00000000000000000000012 = {isa = PBXTargetDependency; target = A00000000000000000000010; targetProxy = A00000000000000000000013; };
+		A00000000000000000000013 = {isa = PBXContainerItemProxy; containerPortal = A00000000000000000000001; proxyType = 1; remoteGlobalIDString = A00000000000000000000010; remoteInfo = Ekido; };
+		A00000000000000000000030 = {isa = PBXSourcesBuildPhase; files = (); };
+		A00000000000000000000031 = {isa = PBXResourcesBuildPhase; files = (); };
+		A00000000000000000000032 = {isa = PBXSourcesBuildPhase; files = (); };
+		A00000000000000000000020 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000040, A00000000000000000000041); defaultConfigurationName = Release; };
+		A00000000000000000000021 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000042, A00000000000000000000043); defaultConfigurationName = Release; };
+		A00000000000000000000022 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000044, A00000000000000000000045); defaultConfigurationName = Release; };
+		A00000000000000000000040 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {SDKROOT = iphoneos; ALWAYS_SEARCH_USER_PATHS = NO; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = 1; CODE_SIGN_STYLE = Automatic; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; ENABLE_TESTABILITY = YES; ONLY_ACTIVE_ARCH = YES; }; };
+		A00000000000000000000041 = {isa = XCBuildConfiguration; name = Release; buildSettings = {SDKROOT = iphoneos; ALWAYS_SEARCH_USER_PATHS = NO; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = 1; CODE_SIGN_STYLE = Automatic; SWIFT_COMPILATION_MODE = wholemodule; }; };
+		A00000000000000000000042 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {PRODUCT_NAME = Ekido; PRODUCT_BUNDLE_IDENTIFIER = xyz.ekido.app.dev; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; SWIFT_EMIT_LOC_STRINGS = YES; MARKETING_VERSION = 0.1.0; CURRENT_PROJECT_VERSION = 1; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_CFBundleDisplayName = Ekido; INFOPLIST_KEY_UILaunchScreen_Generation = YES; INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait; INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsLocalNetworking = YES; }; };
+		A00000000000000000000043 = {isa = XCBuildConfiguration; name = Release; buildSettings = {PRODUCT_NAME = Ekido; PRODUCT_BUNDLE_IDENTIFIER = xyz.ekido.app.dev; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; SWIFT_EMIT_LOC_STRINGS = YES; MARKETING_VERSION = 0.1.0; CURRENT_PROJECT_VERSION = 1; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_CFBundleDisplayName = Ekido; INFOPLIST_KEY_UILaunchScreen_Generation = YES; INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait; }; };
+		A00000000000000000000044 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {PRODUCT_NAME = EkidoTests; PRODUCT_BUNDLE_IDENTIFIER = xyz.ekido.app.tests; GENERATE_INFOPLIST_FILE = YES; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Ekido.app/Ekido"; BUNDLE_LOADER = "$(TEST_HOST)"; }; };
+		A00000000000000000000045 = {isa = XCBuildConfiguration; name = Release; buildSettings = {PRODUCT_NAME = EkidoTests; PRODUCT_BUNDLE_IDENTIFIER = xyz.ekido.app.tests; GENERATE_INFOPLIST_FILE = YES; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Ekido.app/Ekido"; BUNDLE_LOADER = "$(TEST_HOST)"; }; };
+	};
+	rootObject = A00000000000000000000001;
+}

@@ -21,6 +21,7 @@ Status: early. The service can hand out work, compare copies and count earnings,
 | `fake/` | Stand-ins: the bulk-run routes for the website, the phone's routes for the app | Work |
 | `windows/` | The Windows app | A window that opens |
 | `android/` | The Android app: Kotlin, the shared Rust core and llama.cpp | First version, tried on one phone |
+| `ios/` | The iPhone app: sign in, follow jobs, ask a model, what your devices earned | First version, sign-in and device list tried on one iPhone |
 
 ## How it works
 
