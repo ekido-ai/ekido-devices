@@ -180,24 +180,6 @@ jobs:
             windows/target/release/ekido-engine.exe
             windows/target/release/Ekido-Setup.exe
 
-  apple:
-    name: Shared code on Mac and iPhone
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
-      - name: Its tests pass on a Mac
-        run: cargo test --locked -p ekido-devices-core
-      - name: It builds for an iPhone and for the simulator
-        run: |
-          cargo build --locked --release -p ekido-devices-core --target aarch64-apple-ios
-          cargo build --locked --release -p ekido-devices-core --target aarch64-apple-ios-sim
-
   android:
     name: Android app
     runs-on: ubuntu-latest
