@@ -681,12 +681,12 @@ pub fn start_worker(ctx: AppContext, auto_resumed: bool) -> Result<Snapshot, Str
         g.detail = if auto_resumed {
             "Game closed — reconnecting…".to_string()
         } else {
-            "Connecting to the test network…".to_string()
+            "Connecting to the test network (first start takes ~20–30 s)…".to_string()
         };
         g.push_log(if auto_resumed {
             "Game ended. Resuming Ekido provider agent."
         } else {
-            "Starting Ekido provider agent."
+            "Starting Ekido provider agent (loading Python, usually 20–30 s)…"
         });
 
         let workdir = ctx.paths.workdir();

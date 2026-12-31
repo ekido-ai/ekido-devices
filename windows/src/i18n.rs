@@ -63,6 +63,11 @@ const TABLE: &[(&str, &str)] = &[
     ("Ready to start earning", "कमाई शुरू करने के लिए तैयार"),
     ("Ready and waiting for a job", "तैयार, काम का इंतज़ार"),
     ("Connecting to the test network…", "टेस्ट नेटवर्क से जुड़ रहा है…"),
+    ("Connecting…", "जुड़ रहा है…"),
+    (
+        "Connecting to the test network (first start takes ~20–30 s)…",
+        "टेस्ट नेटवर्क से जुड़ रहा है (पहली बार ~20–30 सेकंड लगते हैं)…",
+    ),
     ("Pause while gaming", "गेम के समय रोकें"),
     (
         "Pauses for recognised games",

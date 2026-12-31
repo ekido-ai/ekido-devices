@@ -79,7 +79,13 @@ pub fn run(ctx: AppContext) {
     application().run(move |cx: &mut App| {
         input::bind_keys(cx);
         let font = theme::load_font(cx, &ctx.paths.data_dir);
-        let bounds = Bounds::centered(None, size(px(460.), px(720.)), cx);
+        let (mut w, mut h) = (1080.0_f32, 680.0_f32);
+        if let Some(display) = cx.primary_display() {
+            let db = display.bounds();
+            w = w.min((f32::from(db.size.width) - 48.0).max(480.0));
+            h = h.min((f32::from(db.size.height) - 88.0).max(520.0));
+        }
+        let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -471,6 +477,7 @@ impl Ekido {
         let (word, dot_color) = match snap.state {
             State::NotInstalled => ("Not set up yet", p.muted),
             State::Installing => ("Setting up", p.accent),
+            State::Ready if snap.detail.starts_with("Connecting") => ("Connecting…", p.warn),
             State::Ready => ("Ready", p.good),
             State::Working => ("Working", p.text),
             State::Paused => ("Paused", p.warn),
