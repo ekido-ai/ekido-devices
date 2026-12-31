@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 /// More than this share of the graphics chip's time for other programs is too much. On an M2, browsing took up to 0.18, and a program as heavy as
 /// a game 0.64 to 0.88, or 0.31 to 0.57 when it had to share the chip with our engine.
 const GPU: f64 = 0.3;
-/// The same for the time of all cores, with our own small part in it: up to 0.41 while working on something, and 0.98 for a video export or a build.
+/// The same for the time of all cores, with our own small part in it: up to 0.41 while working on something or in a small Xcode build, up to 0.82
+/// in a full Rust build, and 0.98 for a video export.
 const CPU: f64 = 0.6;
-/// The shares are taken over at least this long, so that opening an app doesn't count.
+/// The shares are taken over at least this long (the first one over half of it), so that opening an app doesn't count.
 const LOOK: Duration = Duration::from_secs(4);
 /// An older look says nothing about now.
 const OLD: Duration = Duration::from_secs(20);

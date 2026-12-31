@@ -51,7 +51,7 @@ cargo run                                              # the invite code is test
 - Finished answers that the server didn't get are kept in the Keychain and sent after the next start. After a crash or a Force Quit the engine stops
   by itself, and the server gives the Mac the same piece again when it asks, or somebody else when the piece's time is over.
 - Its answers agree with a phone's and a Windows PC's by the server's own rule (`server/src/agree.rs`), on the 8 rows of
-  `windows/engine/test/pieces.json`. GitHub checks that for every change.
+  `windows/engine/test/pieces.json`. GitHub checks that for every change, on a virtual Mac whose graphics chip can do less than a real one.
 - Not tried yet: a bulk run on the live service, a real hotspot, unplugging or warming up in the middle of a piece, a Mac without a battery.
 - Still to do: several rows at once (the engine answers one at a time), hosting, training.
 
