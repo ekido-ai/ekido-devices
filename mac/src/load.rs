@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 /// More than this share of the graphics chip's time for other programs is too much. On an M2, browsing took up to 0.18, and a program as heavy as
 /// a game 0.64 to 0.88, or 0.31 to 0.57 when it had to share the chip with our engine.
 const GPU: f64 = 0.3;
-/// The same for the time of all cores, with our own small part in it: up to 0.41 while working on something or in a small Xcode build, up to 0.82
-/// in a full Rust build, and 0.98 for a video export.
+/// The same for the time of all cores: up to 0.41 while working on something or in a small Xcode build, up to 0.82 in a full Rust build, and 0.98
+/// for a video export.
 const CPU: f64 = 0.6;
 /// The shares are taken over at least this long (the first one over half of it), so that opening an app doesn't count.
 const LOOK: Duration = Duration::from_secs(4);
@@ -18,8 +18,9 @@ const LOOK: Duration = Duration::from_secs(4);
 const OLD: Duration = Duration::from_secs(20);
 /// An export or a build has calm moments. The work goes on after this long without a busy one.
 const CALM: Duration = Duration::from_secs(30);
-/// What this app itself runs.
-const OURS: [&str; 2] = ["ekido-mac", "ekido-engine"];
+/// What this app itself runs. The last one is Apple's: before the engine's first piece on a Mac it fits the engine to the chip, which takes all
+/// cores for some seconds.
+const OURS: [&str; 3] = ["ekido-mac", "ekido-engine", "MTLCompilerService"];
 
 /// What was used up to one moment.
 struct Look {
@@ -27,9 +28,11 @@ struct Look {
     /// Nanoseconds on the graphics chip, by program.
     gpu: HashMap<String, u64>,
     cpu: Cores,
+    /// Ticks that this app's own processes took of `cpu`.
+    own: HashMap<u32, u64>,
 }
 
-/// Ticks of all cores together.
+/// Ticks of all cores together. Each is a hundredth of a second of one core.
 #[derive(Clone, Copy)]
 struct Cores {
     busy: u32,
@@ -83,9 +86,17 @@ fn shares(before: &Look, now: &Look) -> (f64, f64) {
         .map(|(program, used)| used.saturating_sub(before.gpu.get(program).copied().unwrap_or(0)))
         .sum();
     let time = now.at.duration_since(before.at).as_nanos().max(1);
+    let own: u64 = now
+        .own
+        .iter()
+        .map(|(process, used)| used.saturating_sub(before.own.get(process).copied().unwrap_or(0)))
+        .sum();
     let busy = f64::from(now.cpu.busy.wrapping_sub(before.cpu.busy));
     let idle = f64::from(now.cpu.idle.wrapping_sub(before.cpu.idle));
-    (used as f64 / time as f64, busy / (busy + idle).max(1.0))
+    (
+        used as f64 / time as f64,
+        (busy - own as f64).max(0.0) / (busy + idle).max(1.0),
+    )
 }
 
 fn look() -> Look {
@@ -93,10 +104,12 @@ fn look() -> Look {
         "/usr/sbin/ioreg",
         &["-r", "-c", "AGXDeviceUserClient", "-w0"],
     );
+    let ps = crate::mac::output("/bin/ps", &["-Axo", "pid=,time=,comm="]);
     Look {
         at: Instant::now(),
         gpu: read_gpu(&ioreg.unwrap_or_default()),
         cpu: read_cores(),
+        own: read_own(&ps.unwrap_or_default()),
     }
 }
 
@@ -126,6 +139,27 @@ fn read_gpu(ioreg: &str) -> HashMap<String, u64> {
         *used.entry(program.to_string()).or_insert(0) += time;
     }
     used
+}
+
+/// How long each of this app's processes has used the cores so far.
+fn read_own(ps: &str) -> HashMap<u32, u64> {
+    ps.lines()
+        .filter_map(|line| {
+            // Such as "  512   1:02.50 /Applications/Ekido.app/Contents/MacOS/ekido-mac": minutes, seconds and hundredths.
+            let (process, rest) = line.trim_start().split_once(' ')?;
+            let (time, program) = rest.trim_start().split_once(' ')?;
+            if !OURS.contains(&program.rsplit('/').next()?) {
+                return None;
+            }
+            let mut numbers = time.split([':', '.', ',']).map(str::parse::<u64>);
+            let mut next = || numbers.next()?.ok();
+            let (minutes, seconds, hundredths) = (next()?, next()?, next()?);
+            Some((
+                process.parse().ok()?,
+                (minutes * 60 + seconds) * 100 + hundredths,
+            ))
+        })
+        .collect()
 }
 
 unsafe extern "C" {
@@ -168,6 +202,7 @@ mod tests {
             at,
             gpu: gpu.iter().map(|(p, used)| (p.to_string(), *used)).collect(),
             cpu: Cores { busy, idle },
+            own: HashMap::new(),
         }
     }
 
@@ -198,12 +233,37 @@ mod tests {
         assert_eq!(after(&[], 0), ((0.0, 0.0), false));
     }
 
+    /// The numbers of an M2: eight cores for four seconds are 3200 ticks.
+    #[test]
+    fn what_the_engine_needs_to_start_is_not_somebody_elses_load() {
+        let start = Instant::now();
+        let mut before = look(start, &[], 0, 0);
+        before.own = read_own(
+            "  406  12:03.50 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer\n\
+             \x20 512 101:02.50 /Applications/My apps/Ekido.app/Contents/MacOS/ekido-mac\n",
+        );
+        assert_eq!(before.own, HashMap::from([(512, 606_250)]));
+        let mut now = look(start + Duration::from_secs(4), &[], 3200, 0);
+        now.own = read_own(
+            "  512 101:02,90 /Applications/My apps/Ekido.app/Contents/MacOS/ekido-mac\n\
+             91108   0:00.70 /Applications/My apps/Ekido.app/Contents/MacOS/ekido-engine\n\
+             91110   0:13.50 /System/Library/Frameworks/Metal.framework/XPCServices/MTLCompilerService\n\
+             91111   0:13.60 /System/Library/Frameworks/Metal.framework/XPCServices/MTLCompilerService\n\
+             91200   0:04.00 /Users/me/.cargo/bin/rustc\n",
+        );
+        let (_, others) = shares(&before, &now);
+        assert!((0.11..0.12).contains(&others), "{others}");
+        assert!(!too_much(&before, &now));
+        now.own.clear();
+        assert!(too_much(&before, &now), "a build that is just as heavy");
+    }
+
     #[test]
     fn this_macs_own_load_can_be_read() {
         let before = super::look();
         std::thread::sleep(Duration::from_millis(300));
         let (gpu, cpu) = shares(&before, &super::look());
-        println!("others: {gpu:.2} of the graphics chip; all: {cpu:.2} of the cores");
+        println!("others: {gpu:.2} of the graphics chip, {cpu:.2} of the cores");
         assert!((0.0..=1.0).contains(&cpu) && cpu > 0.0 && gpu >= 0.0);
     }
 }

@@ -43,7 +43,7 @@ cargo run                                              # the invite code is test
 
 - It works only while plugged in, on a network that isn't metered (a hotspot, or Low Data Mode), below 40 °C, and while macOS doesn't call the Mac
   hot. A MacBook that can't read its battery's charge or temperature doesn't work either.
-- Your own programs come first. It stops while others use more than 30% of the graphics chip's time, or while the cores are more than 60% busy, and
+- Your own programs come first. It stops while others use more than 30% of the graphics chip's time or more than 60% of the cores', and
   goes on when that has been over for 30 seconds. An export that only uses the video chip isn't noticed, and isn't slowed down by the work either.
 - When it has to stop, the piece in hand goes back at once with the real reason, also when you pause or quit. It looks again before every try to send
   the answers. Only a lost network doesn't stop it: the answers wait for the network as long as the piece's time runs.
