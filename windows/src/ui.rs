@@ -873,6 +873,7 @@ impl Ekido {
         );
 
         if !bulk.joined || bulk.needs_reregister {
+            let can_join = !bulk.joined && !bulk.needs_reregister && !bulk.joining;
             card = card
                 .child(div().text_size(px(12.5)).text_color(rgb(p.muted)).child(
                     SharedString::from(tr(if bulk.needs_reregister {
@@ -907,16 +908,23 @@ impl Ekido {
                                 .text_color(rgb(p.btn_primary_fg))
                                 .text_size(px(13.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .cursor_pointer()
                                 .flex()
                                 .items_center()
-                                .hover(|s| s.opacity(0.9))
-                                .child(SharedString::from(tr("Join")))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let code = this.bulk_invite.read(cx).text();
-                                    this.background(move |ctx| ctx.join_bulk(&code));
-                                    cx.notify();
-                                })),
+                                .when(can_join, |b| {
+                                    b.cursor_pointer()
+                                        .hover(|s| s.opacity(0.9))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let code = this.bulk_invite.read(cx).text();
+                                            this.background(move |ctx| ctx.join_bulk(&code));
+                                            cx.notify();
+                                        }))
+                                })
+                                .when(!can_join, |b| b.opacity(0.45))
+                                .child(SharedString::from(tr(if bulk.joining {
+                                    "Joining…"
+                                } else {
+                                    "Join"
+                                }))),
                         ),
                 );
         } else {

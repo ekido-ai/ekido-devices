@@ -1,5 +1,6 @@
 //! The customer screens: Assistant, Train, Models and Account. All of them work inside the app.
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
@@ -29,6 +30,46 @@ struct Turn {
     mine: bool,
     text: String,
     recipe: Option<String>,
+}
+
+/// Tracks the current account generation and temporary prediction keys created for it.
+/// Sharing this with background requests lets us register a key right after creation and revoke
+/// it immediately if the account changed while the request was running.
+#[derive(Default)]
+struct SessionKeys {
+    epoch: u64,
+    keys: Vec<(String, String)>,
+}
+
+impl SessionKeys {
+    fn reset(&mut self) -> Vec<(String, String)> {
+        self.epoch = self.epoch.wrapping_add(1);
+        std::mem::take(&mut self.keys)
+    }
+
+    fn register(&mut self, started_epoch: u64, org: String, id: String) -> bool {
+        if self.epoch != started_epoch {
+            return false;
+        }
+        let pair = (org, id);
+        if !self.keys.contains(&pair) {
+            self.keys.push(pair);
+        }
+        true
+    }
+}
+
+fn should_apply_reply(current_epoch: u64, started_epoch: u64) -> bool {
+    current_epoch == started_epoch
+}
+
+fn should_apply_payment_reply(
+    current_epoch: u64,
+    started_epoch: u64,
+    waiting_order: Option<&str>,
+    expected_order: &str,
+) -> bool {
+    should_apply_reply(current_epoch, started_epoch) && waiting_order == Some(expected_order)
 }
 
 pub struct Hub {
@@ -75,10 +116,8 @@ pub struct Hub {
     answer: Option<String>,
     /// Model key made by this run of the app: (org, key id, secret, mode).
     key: Option<(String, String, String, String)>,
-    /// All temporary prediction keys created during this session, so sign-out revokes every one.
-    temp_keys: Vec<(String, String)>,
-    /// Incremented whenever the signed-in account changes or clears, dropping late background replies.
-    epoch: u64,
+    /// Shared account generation and all temporary prediction keys created for it.
+    session_keys: Arc<Mutex<SessionKeys>>,
     watching: u64,
 }
 
@@ -130,10 +169,16 @@ impl Hub {
             question,
             answer: None,
             key: None,
-            temp_keys: Vec::new(),
-            epoch: 0,
+            session_keys: Arc::new(Mutex::new(SessionKeys::default())),
             watching: 0,
         }
+    }
+
+    fn epoch(&self) -> u64 {
+        self.session_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .epoch
     }
 
     /// Runs a call off the window's thread and hands the result back to the screen.
@@ -148,7 +193,7 @@ impl Hub {
         self.error = None;
         self.note = None;
         let client = self.client.clone();
-        let epoch = self.epoch;
+        let epoch = self.epoch();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -156,13 +201,13 @@ impl Hub {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 // Ignore late replies from a signed-out or previous account.
-                if this.epoch != epoch {
+                if !should_apply_reply(this.epoch(), epoch) {
                     return;
                 }
                 this.busy = None;
                 match result {
                     Ok(value) => done(this, value, cx),
-                    Err(err) => this.failed(err),
+                    Err(err) => this.failed(err, cx),
                 }
                 cx.notify();
             });
@@ -171,9 +216,9 @@ impl Hub {
         cx.notify();
     }
 
-    pub fn failed(&mut self, err: ApiError) {
+    pub fn failed(&mut self, err: ApiError, cx: &mut Context<Self>) {
         if err.status == 401 {
-            self.forget();
+            self.forget(cx);
             self.error = Some("Please sign in again.".into());
         } else {
             self.error = Some(err.message);
@@ -290,15 +335,14 @@ impl Hub {
                         .is_some_and(|got| got.eq_ignore_ascii_case(expected))
                 {
                     let got = me.email.clone().unwrap_or_else(|| "another account".into());
-                    let client = this.client.clone();
-                    std::thread::spawn(move || client.sign_out());
-                    this.forget();
+                    let old_client = this.client.detach_session();
+                    std::thread::spawn(move || old_client.sign_out());
+                    this.forget(cx);
                     this.error = Some(format!("This link is for {got}, not for {expected}."));
                     return;
                 }
-                this.forget();
+                this.forget(cx);
                 this.me = Some(me);
-                Self::clear(&this.link_box, cx);
                 this.load_page(cx);
             },
         );
@@ -322,42 +366,46 @@ impl Hub {
                         .is_some_and(|got| got.eq_ignore_ascii_case(expected))
                 {
                     let got = me.email.clone().unwrap_or_else(|| "another account".into());
-                    let client = this.client.clone();
-                    std::thread::spawn(move || client.sign_out());
-                    this.forget();
+                    let old_client = this.client.detach_session();
+                    std::thread::spawn(move || old_client.sign_out());
+                    this.forget(cx);
                     this.error = Some(format!("This link is for {got}, not for {expected}."));
                     return;
                 }
-                this.forget();
+                this.forget(cx);
                 this.me = Some(me);
-                Self::clear(&this.link_box, cx);
                 this.load_page(cx);
             },
         );
     }
 
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
-        let mut to_revoke = std::mem::take(&mut self.temp_keys);
-        if let Some((org, id, ..)) = self.key.take()
-            && !to_revoke.contains(&(org.clone(), id.clone()))
-        {
-            to_revoke.push((org, id));
-        }
-        self.forget();
-        self.run(
-            "Signing out…",
-            cx,
-            move |c| {
-                let mut errors = Vec::new();
-                for (org, id) in to_revoke {
-                    if let Err(err) = c.revoke_key(&org, &id) {
-                        errors.push(err.message);
+        // Detach the live session immediately so opening another page cannot restore it.
+        let old_client = self.client.detach_session();
+        let to_revoke = self.reset_account(cx);
+        self.busy = Some("Signing out…");
+        self.error = None;
+        self.note = None;
+        let epoch = self.epoch();
+        cx.spawn(async move |this, cx| {
+            let errors = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut errors = Vec::new();
+                    for (org, id) in to_revoke {
+                        if let Err(err) = old_client.revoke_key(&org, &id) {
+                            errors.push(err.message);
+                        }
                     }
+                    old_client.sign_out();
+                    errors
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if !should_apply_reply(this.epoch(), epoch) {
+                    return;
                 }
-                c.sign_out();
-                Ok(errors)
-            },
-            |this, errors, _| {
+                this.busy = None;
                 if !errors.is_empty() {
                     this.error = Some(format!(
                         "Signed out, but {} temporary key(s) could not be revoked: {}",
@@ -365,12 +413,24 @@ impl Hub {
                         errors.join("; ")
                     ));
                 }
-            },
-        );
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
-    pub fn forget(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
+    fn reset_account(&mut self, cx: &mut Context<Self>) -> Vec<(String, String)> {
+        let mut to_revoke = self
+            .session_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset();
+        if let Some((org, id, ..)) = self.key.take()
+            && !to_revoke.contains(&(org.clone(), id.clone()))
+        {
+            to_revoke.push((org, id));
+        }
         self.me = None;
         self.busy = None;
         self.note = None;
@@ -386,8 +446,6 @@ impl Hub {
         self.jobs.clear();
         self.job = None;
         self.answer = None;
-        self.key = None;
-        self.temp_keys.clear();
         self.quote = None;
         self.dataset = None;
         self.waiting = None;
@@ -396,6 +454,24 @@ impl Hub {
         self.watching = self.watching.wrapping_add(1);
         self.link_sent = false;
         self.asked_email = None;
+        for field in [
+            &self.invite_box,
+            &self.delete_box,
+            &self.example,
+            &self.example_answer,
+            &self.email,
+            &self.link_box,
+            &self.team,
+            &self.message,
+            &self.question,
+        ] {
+            Self::clear(field, cx);
+        }
+        to_revoke
+    }
+
+    pub fn forget(&mut self, cx: &mut Context<Self>) {
+        let _ = self.reset_account(cx);
     }
 
     fn create_team(&mut self, cx: &mut Context<Self>) {
@@ -733,6 +809,7 @@ impl Hub {
     fn await_payment(&mut self, order: String, quote: String, cx: &mut Context<Self>) {
         let Some(org) = self.org() else { return };
         let client = self.client.clone();
+        let epoch = self.epoch();
         cx.spawn(async move |this, cx| {
             let mut started = false;
             // Fifteen minutes to pay, then six for the job to appear.
@@ -741,7 +818,12 @@ impl Hub {
                     .timer(Duration::from_secs(2))
                     .await;
                 let still = this.update(cx, |this, _| {
-                    this.waiting.as_ref().is_some_and(|o| o.order_id == order)
+                    should_apply_payment_reply(
+                        this.epoch(),
+                        epoch,
+                        this.waiting.as_ref().map(|o| o.order_id.as_str()),
+                        &order,
+                    )
                 });
                 if !matches!(still, Ok(true)) || (!started && tick >= 450) {
                     break;
@@ -754,18 +836,46 @@ impl Hub {
                 else {
                     continue;
                 };
+                // Re-check account generation and order after the network call returns.
+                let still = this.update(cx, |this, _| {
+                    should_apply_payment_reply(
+                        this.epoch(),
+                        epoch,
+                        this.waiting.as_ref().map(|o| o.order_id.as_str()),
+                        &order,
+                    )
+                });
+                if !matches!(still, Ok(true)) {
+                    break;
+                }
                 if let Some(job) = status.job_id {
-                    let _ = this.update(cx, |this, cx| this.job_started(job, cx));
+                    let _ = this.update(cx, |this, cx| {
+                        if should_apply_payment_reply(
+                            this.epoch(),
+                            epoch,
+                            this.waiting.as_ref().map(|o| o.order_id.as_str()),
+                            &order,
+                        ) {
+                            this.job_started(job, cx);
+                        }
+                    });
                     return;
                 }
                 if status.error.as_deref() == Some("QUOTE_EXPIRED") {
                     let _ = this.update(cx, |this, cx| {
-                        this.waiting = None;
-                        this.error = Some(
-                            "The payment arrived after the price expired. It will be refunded; get a new price."
-                                .into(),
-                        );
-                        cx.notify();
+                        if should_apply_payment_reply(
+                            this.epoch(),
+                            epoch,
+                            this.waiting.as_ref().map(|o| o.order_id.as_str()),
+                            &order,
+                        ) {
+                            this.waiting = None;
+                            this.error = Some(
+                                "The payment arrived after the price expired. It will be refunded; get a new price."
+                                    .into(),
+                            );
+                            cx.notify();
+                        }
                     });
                     return;
                 }
@@ -781,16 +891,28 @@ impl Hub {
                         && err.code != "OFFLINE"
                     {
                         let _ = this.update(cx, |this, cx| {
-                            this.waiting = None;
-                            this.failed(err);
-                            cx.notify();
+                            if should_apply_payment_reply(
+                                this.epoch(),
+                                epoch,
+                                this.waiting.as_ref().map(|o| o.order_id.as_str()),
+                                &order,
+                            ) {
+                                this.waiting = None;
+                                this.failed(err, cx);
+                                cx.notify();
+                            }
                         });
                         return;
                     }
                 }
             }
             let _ = this.update(cx, |this, cx| {
-                if this.waiting.as_ref().is_some_and(|o| o.order_id == order) {
+                if should_apply_payment_reply(
+                    this.epoch(),
+                    epoch,
+                    this.waiting.as_ref().map(|o| o.order_id.as_str()),
+                    &order,
+                ) {
                     this.waiting = None;
                     this.error = Some(
                         "No payment seen yet. If you paid, look under Models in a few minutes.".into(),
@@ -1095,7 +1217,7 @@ impl Hub {
                         }
                         Err(err) => {
                             let retry = err.status == 0;
-                            this.failed(err);
+                            this.failed(err, cx);
                             retry
                         }
                     };
@@ -1173,6 +1295,9 @@ impl Hub {
             .key
             .clone()
             .filter(|(o, _, _, m)| *o == org && *m == mode);
+        let session_keys = Arc::clone(&self.session_keys);
+        let started_epoch = self.epoch();
+        let revoke_client = self.client.snapshot_client();
         self.run(
             "Asking…",
             cx,
@@ -1181,6 +1306,16 @@ impl Hub {
                     Some(key) => key,
                     None => {
                         let (id, secret) = c.make_predict_key(&org, &mode)?;
+                        // Register right away so sign-out revokes it; if sign-out already ran,
+                        // revoke it here instead of using it.
+                        let kept = session_keys
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .register(started_epoch, org.clone(), id.clone());
+                        if !kept {
+                            let _ = revoke_client.revoke_key(&org, &id);
+                            return Err(ApiError::local("Signed out."));
+                        }
                         (org, id, secret, mode)
                     }
                 };
@@ -1189,10 +1324,6 @@ impl Hub {
                 Ok((key, answer))
             },
             |this, (key, answer), _| {
-                let pair = (key.0.clone(), key.1.clone());
-                if !this.temp_keys.contains(&pair) {
-                    this.temp_keys.push(pair);
-                }
                 this.key = Some(key);
                 match answer {
                     Ok(text) => this.answer = Some(text),
@@ -1369,5 +1500,41 @@ impl Render for Hub {
             .children(self.busy.map(small))
             .children(self.note.clone().map(small))
             .child(body.flex_1())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_reply_after_sign_out_is_ignored() {
+        assert!(should_apply_reply(3, 3));
+        assert!(!should_apply_reply(4, 3));
+
+        assert!(should_apply_payment_reply(3, 3, Some("ord_1"), "ord_1"));
+        assert!(!should_apply_payment_reply(4, 3, Some("ord_1"), "ord_1"));
+        assert!(!should_apply_payment_reply(3, 3, Some("ord_2"), "ord_1"));
+        assert!(!should_apply_payment_reply(3, 3, None, "ord_1"));
+    }
+
+    #[test]
+    fn prediction_key_registers_only_for_the_same_account_generation() {
+        let mut keys = SessionKeys::default();
+        assert!(keys.register(0, "org_1".into(), "key_1".into()));
+        assert_eq!(keys.keys, vec![("org_1".into(), "key_1".into())]);
+
+        let drained = keys.reset();
+        assert_eq!(drained, vec![("org_1".into(), "key_1".into())]);
+        assert!(keys.keys.is_empty());
+        assert_eq!(keys.epoch, 1);
+
+        // A key created by the old account after sign-out must not be kept under the new account.
+        assert!(!keys.register(0, "org_1".into(), "key_late".into()));
+        assert!(keys.keys.is_empty());
+
+        // A key created by the new account is kept.
+        assert!(keys.register(1, "org_2".into(), "key_2".into()));
+        assert_eq!(keys.keys, vec![("org_2".into(), "key_2".into())]);
     }
 }

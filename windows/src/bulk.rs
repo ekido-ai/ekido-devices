@@ -2,7 +2,7 @@
 //! Reuses `ekido-devices-core` for all wire types, Ed25519 signing, and model SHA-256 checks.
 //! Never logs or displays the device key seed, signed download URLs, or customer row prompts.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -163,6 +163,7 @@ pub fn clear_pending_result(path: &Path) {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BulkSnapshot {
     pub joined: bool,
+    pub joining: bool,
     pub device_id: Option<String>,
     pub paused: bool,
     pub engine_ready: bool,
@@ -183,6 +184,7 @@ impl Default for BulkSnapshot {
     fn default() -> Self {
         Self {
             joined: false,
+            joining: false,
             device_id: None,
             paused: false,
             engine_ready: false,
@@ -437,17 +439,59 @@ pub fn load_identity(data_dir: &Path) -> Result<Identity, String> {
     Ok(Identity::from_seed(&seed))
 }
 
-/// Creates and DPAPI-seals a brand-new Ed25519 identity. Only call for a new registration.
+/// Creates and DPAPI-seals a brand-new Ed25519 identity without overwriting an existing key file.
+/// Only call for a new registration.
 pub fn create_new_identity(data_dir: &Path) -> Result<Identity, String> {
     fs::create_dir_all(data_dir).map_err(|e| format!("Could not create data folder: {e}"))?;
+    let key_path = data_dir.join(KEY_FILE);
+    if key_path.exists() {
+        return Err(
+            "A saved bulk key already exists. Register again to get a new device ID.".to_string(),
+        );
+    }
     let id = Identity::create().map_err(|e| format!("Could not create device key: {e}"))?;
     let sealed = dpapi::seal(&id.seed())
         .ok_or_else(|| "Could not protect the device key with Windows.".to_string())?;
-    let key_path = data_dir.join(KEY_FILE);
-    let tmp = data_dir.join("device-key.bin.tmp");
-    fs::write(&tmp, sealed).map_err(|e| format!("Could not save device key: {e}"))?;
-    fs::rename(&tmp, &key_path).map_err(|e| format!("Could not finish saving device key: {e}"))?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&key_path)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                "A saved bulk key already exists. Register again to get a new device ID."
+                    .to_string()
+            } else {
+                format!("Could not save device key: {e}")
+            }
+        })?;
+    if let Err(e) = file.write_all(&sealed).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&key_path);
+        return Err(format!("Could not save device key: {e}"));
+    }
     Ok(id)
+}
+
+/// True when a registration file exists on disk (even if it cannot be parsed).
+pub fn has_registration(data_dir: &Path) -> bool {
+    data_dir.join(META_FILE).exists()
+}
+
+/// Holds the single-join lock until dropped, so two joins can never run at the same time.
+pub struct JoinGuard<'a> {
+    flag: &'a AtomicBool,
+}
+
+impl Drop for JoinGuard<'_> {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+    }
+}
+
+pub fn try_begin_join(flag: &AtomicBool) -> Result<JoinGuard<'_>, String> {
+    flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .map(|_| JoinGuard { flag })
+        .map_err(|_| "Already joining. Please wait.".to_string())
 }
 
 /// Removes saved bulk registration files when the user explicitly chooses "Register again".
@@ -569,8 +613,217 @@ pub fn parse_network_cost(raw: &str) -> Option<bool> {
     }
 }
 
-/// Builds a `Condition` from live Windows power status and cached network cost.
-/// Returns `Err(reason_label, ReleaseReason)` if power or network state is unknown or disallows work.
+/// Converts a Windows `BatteryTemperature` reading (tenths of a degree Kelvin) to tenths of a
+/// degree Celsius, rounding 0.05 °C up so 313.1 K (39.95 °C) pauses at 40.0 °C.
+/// Rejects zero and out-of-range values (< -50.0 °C or > 120.0 °C).
+pub fn kelvin_tenths_to_celsius_tenths(raw: u32) -> Option<i32> {
+    if !(2231..=3931).contains(&raw) {
+        return None;
+    }
+    Some(raw as i32 - 2731)
+}
+
+/// Reads the battery's own temperature via `IOCTL_BATTERY_QUERY_INFORMATION` (`BatteryTemperature`).
+/// We do not use `MSAcpi_ThermalZoneTemperature` because that reports board/CPU thermal zones,
+/// not the battery. Returns the warmest readable battery in tenths of a degree Celsius, or `None`
+/// if any present battery does not expose a valid temperature reading (many Windows laptop battery
+/// drivers return `ERROR_INVALID_FUNCTION` for `BatteryTemperature`, which pauses bulk work).
+pub fn probe_battery_temp_dc() -> Option<i32> {
+    #[cfg(windows)]
+    {
+        use std::mem::size_of;
+        use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+            DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, GUID_DEVCLASS_BATTERY, HDEVINFO,
+            SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W,
+            SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW,
+            SetupDiGetDeviceInterfaceDetailW,
+        };
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+        use windows_sys::Win32::System::Power::{
+            BATTERY_QUERY_INFORMATION, BatteryTemperature, IOCTL_BATTERY_QUERY_INFORMATION,
+            IOCTL_BATTERY_QUERY_TAG,
+        };
+
+        struct DevInfoGuard(HDEVINFO);
+        impl Drop for DevInfoGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    SetupDiDestroyDeviceInfoList(self.0);
+                }
+            }
+        }
+
+        struct HandleGuard(HANDLE);
+        impl Drop for HandleGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+
+        let raw_info = unsafe {
+            SetupDiGetClassDevsW(
+                &GUID_DEVCLASS_BATTERY,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+            )
+        };
+        if raw_info == INVALID_HANDLE_VALUE as HDEVINFO {
+            return None;
+        }
+        let info = DevInfoGuard(raw_info);
+
+        let mut warmest: Option<i32> = None;
+        let mut index = 0u32;
+        loop {
+            let mut iface = SP_DEVICE_INTERFACE_DATA {
+                cbSize: size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
+                InterfaceClassGuid: GUID_DEVCLASS_BATTERY,
+                Flags: 0,
+                Reserved: 0,
+            };
+            let ok = unsafe {
+                SetupDiEnumDeviceInterfaces(
+                    info.0,
+                    std::ptr::null(),
+                    &GUID_DEVCLASS_BATTERY,
+                    index,
+                    &mut iface,
+                )
+            };
+            if ok == 0 {
+                break;
+            }
+            index += 1;
+
+            let mut required = 0u32;
+            unsafe {
+                SetupDiGetDeviceInterfaceDetailW(
+                    info.0,
+                    &iface,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut required,
+                    std::ptr::null_mut(),
+                );
+            }
+            let min_size = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+            if required < min_size {
+                return None;
+            }
+
+            let mut buf = vec![0u64; (required as usize).div_ceil(size_of::<u64>())];
+            let detail_ptr = buf.as_mut_ptr().cast::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
+            unsafe {
+                (*detail_ptr).cbSize = min_size;
+            }
+            let ok = unsafe {
+                SetupDiGetDeviceInterfaceDetailW(
+                    info.0,
+                    &iface,
+                    detail_ptr,
+                    required,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                return None;
+            }
+
+            let path_ptr = unsafe { std::ptr::addr_of!((*detail_ptr).DevicePath).cast::<u16>() };
+            let header_bytes = unsafe { path_ptr.cast::<u8>().offset_from(buf.as_ptr().cast()) };
+            if header_bytes < 0 || header_bytes as usize >= required as usize {
+                return None;
+            }
+            let max_u16 = (required as usize - header_bytes as usize) / size_of::<u16>();
+            let path_slice = unsafe { std::slice::from_raw_parts(path_ptr, max_u16) };
+            let nul = path_slice.iter().position(|&c| c == 0)?;
+            let wide_path = &path_slice[..=nul];
+
+            let handle = unsafe {
+                CreateFileW(
+                    wide_path.as_ptr(),
+                    GENERIC_READ | GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL,
+                    std::ptr::null_mut(),
+                )
+            };
+            if handle == INVALID_HANDLE_VALUE {
+                return None;
+            }
+            let handle = HandleGuard(handle);
+
+            let wait = 0u32;
+            let mut tag = 0u32;
+            let mut returned = 0u32;
+            let ok = unsafe {
+                DeviceIoControl(
+                    handle.0,
+                    IOCTL_BATTERY_QUERY_TAG,
+                    (&wait as *const u32).cast(),
+                    size_of::<u32>() as u32,
+                    (&mut tag as *mut u32).cast(),
+                    size_of::<u32>() as u32,
+                    &mut returned,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                return None;
+            }
+            if tag == 0 {
+                continue;
+            }
+
+            let query = BATTERY_QUERY_INFORMATION {
+                BatteryTag: tag,
+                InformationLevel: BatteryTemperature,
+                AtRate: 0,
+            };
+            let mut temp_k_tenths = 0u32;
+            let mut returned = 0u32;
+            let ok = unsafe {
+                DeviceIoControl(
+                    handle.0,
+                    IOCTL_BATTERY_QUERY_INFORMATION,
+                    (&query as *const BATTERY_QUERY_INFORMATION).cast(),
+                    size_of::<BATTERY_QUERY_INFORMATION>() as u32,
+                    (&mut temp_k_tenths as *mut u32).cast(),
+                    size_of::<u32>() as u32,
+                    &mut returned,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 || (returned as usize) < size_of::<u32>() {
+                return None;
+            }
+            let temp_dc = kelvin_tenths_to_celsius_tenths(temp_k_tenths)?;
+            warmest = Some(warmest.map_or(temp_dc, |cur| cur.max(temp_dc)));
+        }
+
+        warmest
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Builds a `Condition` from live Windows power status, battery temperature, and network cost.
+/// Returns `Err(reason_label, ReleaseReason)` if power, battery temperature, or network state is
+/// unknown or disallows work.
 pub fn current_condition(
     unmetered: Option<bool>,
 ) -> Result<Condition, (&'static str, ReleaseReason)> {
@@ -589,10 +842,21 @@ pub fn current_condition(
         if ok == 0 {
             return Err(("Paused — network or power unknown", ReleaseReason::Paused));
         }
+        let needs_battery_temp = unmetered == Some(true)
+            && status.BatteryFlag != 255
+            && (status.BatteryFlag & 128) == 0
+            && status.ACLineStatus == 1
+            && status.BatteryLifePercent != 255;
+        let battery_temp_dc = if needs_battery_temp {
+            probe_battery_temp_dc()
+        } else {
+            None
+        };
         condition_from_power_and_network(
             status.ACLineStatus,
             status.BatteryFlag,
             status.BatteryLifePercent,
+            battery_temp_dc,
             unmetered,
         )
     }
@@ -603,13 +867,15 @@ pub fn current_condition(
     }
 }
 
-/// Pure conversion from Win32 `SYSTEM_POWER_STATUS` and network cost for unit testing.
-/// Note: `battery_flag == 255` means UNKNOWN (not "no battery"); only bit 7 with `flag != 255`
-/// means the PC has no battery (desktop).
+/// Pure conversion from Win32 `SYSTEM_POWER_STATUS`, battery temperature, and network cost for
+/// unit testing. `battery_flag == 255` means UNKNOWN (not "no battery"); only bit 7 with
+/// `flag != 255` means the PC has no battery (desktop). On any machine with a battery, a missing
+/// temperature or a temperature >= 40.0 °C (400 tenths) pauses work.
 pub fn condition_from_power_and_network(
     ac_line_status: u8,
     battery_flag: u8,
     battery_life_percent: u8,
+    battery_temp_dc: Option<i32>,
     unmetered: Option<bool>,
 ) -> Result<Condition, (&'static str, ReleaseReason)> {
     let Some(is_unmetered) = unmetered else {
@@ -638,11 +904,20 @@ pub fn condition_from_power_and_network(
     if battery_life_percent == 255 {
         return Err(("Paused — network or power unknown", ReleaseReason::Paused));
     }
+    let Some(temp_dc) = battery_temp_dc else {
+        return Err((
+            "Paused — battery temperature unavailable",
+            ReleaseReason::Paused,
+        ));
+    };
+    if temp_dc >= Condition::TOO_WARM_DC {
+        return Err(("Paused — battery warm", ReleaseReason::Warm));
+    }
     Ok(Condition {
         charging,
         unmetered: true,
         battery_percent: Some(battery_life_percent.min(100)),
-        battery_temp_dc: None,
+        battery_temp_dc: Some(temp_dc),
     })
 }
 
@@ -1478,12 +1753,19 @@ pub enum EngineAbort {
 }
 
 /// Joins this PC with an invite code and persists non-secret metadata on success.
-/// Reuses the saved identity if present and readable; creates a new identity only if none exists.
+/// Refuses while a registration file exists, so a missing key can never trigger a new key until
+/// the person explicitly resets.
 pub fn join_device(
     data_dir: &Path,
     invite: &str,
     gpu_name: Option<&str>,
 ) -> Result<(DeviceMeta, Option<Me>, Arc<BulkClient>), String> {
+    if has_registration(data_dir) {
+        return Err(
+            "This PC already has a bulk registration. Register again to get a new device ID."
+                .to_string(),
+        );
+    }
     let key_path = data_dir.join(KEY_FILE);
     let identity = if key_path.is_file() {
         load_identity(data_dir)?
@@ -1509,7 +1791,7 @@ mod tests {
 
     #[test]
     fn desktop_condition_omits_battery_fields() {
-        let desktop = condition_from_power_and_network(255, 128, 255, Some(true)).unwrap();
+        let desktop = condition_from_power_and_network(255, 128, 255, None, Some(true)).unwrap();
         assert!(desktop.may_work());
         assert!(!desktop.has_battery_readings());
         assert_eq!(
@@ -1521,25 +1803,90 @@ mod tests {
     #[test]
     fn unknown_power_or_network_pauses_bulk_work() {
         // battery_flag == 255 means unknown, NOT desktop no-battery!
-        assert!(condition_from_power_and_network(1, 255, 255, Some(true)).is_err());
-        assert!(condition_from_power_and_network(255, 128, 255, None).is_err());
-        assert!(condition_from_power_and_network(255, 128, 255, Some(false)).is_err());
-        assert!(condition_from_power_and_network(255, 1, 60, Some(true)).is_err());
-        assert!(condition_from_power_and_network(1, 1, 255, Some(true)).is_err());
+        assert!(condition_from_power_and_network(1, 255, 255, Some(300), Some(true)).is_err());
+        assert!(condition_from_power_and_network(255, 128, 255, None, None).is_err());
+        assert!(condition_from_power_and_network(255, 128, 255, None, Some(false)).is_err());
+        assert!(condition_from_power_and_network(255, 1, 60, Some(300), Some(true)).is_err());
+        assert!(condition_from_power_and_network(1, 1, 255, Some(300), Some(true)).is_err());
     }
 
     #[test]
     fn laptop_condition_stops_when_unplugged() {
-        let unplugged = condition_from_power_and_network(0, 1, 55, Some(true));
+        let unplugged = condition_from_power_and_network(0, 1, 55, Some(320), Some(true));
         assert_eq!(
             unplugged,
             Err(("Paused — unplugged", ReleaseReason::Unplugged))
         );
 
-        let plugged = condition_from_power_and_network(1, 9, 82, Some(true)).unwrap();
+        let plugged = condition_from_power_and_network(1, 9, 82, Some(320), Some(true)).unwrap();
         assert!(plugged.may_work());
         assert_eq!(plugged.battery_percent, Some(82));
-        assert_eq!(plugged.battery_temp_dc, None);
+        assert_eq!(plugged.battery_temp_dc, Some(320));
+    }
+
+    #[test]
+    fn laptop_temperature_rule_pauses_missing_or_at_40c() {
+        assert_eq!(
+            condition_from_power_and_network(1, 9, 82, None, Some(true)),
+            Err((
+                "Paused — battery temperature unavailable",
+                ReleaseReason::Paused
+            ))
+        );
+        assert_eq!(
+            condition_from_power_and_network(1, 9, 82, Some(400), Some(true)),
+            Err(("Paused — battery warm", ReleaseReason::Warm))
+        );
+        let cool = condition_from_power_and_network(1, 9, 82, Some(399), Some(true)).unwrap();
+        assert!(cool.may_work());
+        assert_eq!(cool.battery_temp_dc, Some(399));
+
+        let desktop = condition_from_power_and_network(255, 128, 255, None, Some(true)).unwrap();
+        assert!(desktop.may_work());
+        assert_eq!(desktop.battery_temp_dc, None);
+    }
+
+    #[test]
+    fn kelvin_tenths_conversion_rounds_conservatively() {
+        assert_eq!(kelvin_tenths_to_celsius_tenths(2996), Some(265));
+        assert_eq!(kelvin_tenths_to_celsius_tenths(3130), Some(399));
+        assert_eq!(kelvin_tenths_to_celsius_tenths(3131), Some(400));
+        assert_eq!(kelvin_tenths_to_celsius_tenths(0), None);
+        assert_eq!(kelvin_tenths_to_celsius_tenths(1000), None);
+        assert_eq!(kelvin_tenths_to_celsius_tenths(5000), None);
+    }
+
+    #[test]
+    fn second_join_is_refused_while_one_is_running_or_registered() {
+        let flag = AtomicBool::new(false);
+        let first = try_begin_join(&flag).unwrap();
+        assert!(try_begin_join(&flag).is_err());
+        drop(first);
+        assert!(try_begin_join(&flag).is_ok());
+
+        let dir = std::env::temp_dir().join(format!("ekido-join-exists-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(META_FILE),
+            r#"{"device_id":"old-id","server_url":"https://api.ekido.xyz/devices"}"#,
+        )
+        .unwrap();
+        assert!(join_device(&dir, "invite-code", None).is_err());
+        assert!(!dir.join(KEY_FILE).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_new_identity_does_not_overwrite_existing_key() {
+        let dir = std::env::temp_dir().join(format!("ekido-no-overwrite-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let key_path = dir.join(KEY_FILE);
+        fs::write(&key_path, b"existing-key-bytes").unwrap();
+        assert!(create_new_identity(&dir).is_err());
+        assert_eq!(fs::read(&key_path).unwrap(), b"existing-key-bytes");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1737,7 +2084,7 @@ mod tests {
         let joined = client.join("test-invite", "Windows PC, CPU").unwrap();
         assert!(!joined.device_id.is_empty());
 
-        let desktop = condition_from_power_and_network(255, 128, 255, Some(true)).unwrap();
+        let desktop = condition_from_power_and_network(255, 128, 255, None, Some(true)).unwrap();
         let piece = match client
             .lease(&joined.device_id, desktop.clone(), vec![], vec![])
             .unwrap()

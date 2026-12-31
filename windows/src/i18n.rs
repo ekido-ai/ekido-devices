@@ -88,6 +88,7 @@ const TABLE: &[(&str, &str)] = &[
     ),
     ("Resume", "फिर शुरू करें"),
     ("Join", "जुड़ें"),
+    ("Joining…", "जुड़ रहे हैं…"),
     ("Not joined yet", "अभी जुड़े नहीं हैं"),
     ("Ready for bulk pieces", "बल्क काम के लिए तैयार"),
     ("Bulk engine not installed", "बल्क इंजन इंस्टॉल नहीं है"),
@@ -96,6 +97,11 @@ const TABLE: &[(&str, &str)] = &[
     ("Paused — training comes first", "रुका हुआ — ट्रेनिंग पहले आती है"),
     ("Paused — game running", "रुका हुआ — गेम चल रहा है"),
     ("Paused — GPU warm", "रुका हुआ — GPU गर्म है"),
+    ("Paused — battery warm", "रुका हुआ — बैटरी गर्म है"),
+    (
+        "Paused — battery temperature unavailable",
+        "रुका हुआ — बैटरी तापमान उपलब्ध नहीं है",
+    ),
     ("Paused — unplugged", "रुका हुआ — चार्जर जुड़ा नहीं है"),
     ("Paused — metered network", "रुका हुआ — लिमिटेड नेटवर्क"),
     (
