@@ -86,7 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-/** The brand on a phone. Colour is a state: ink and paper at rest, saffron for what moves or will move when touched. See DESIGN.md. */
+/** The brand on a phone. Colour is a state: ink and paper at rest, saffron for what moves or will move when touched. */
 data class Look(val paper: Color, val raised: Color, val ink: Color, val soft: Color, val rest: Color, val saffron: Color, val saffronText: Color, val bad: Color)
 
 private val Light = Look(Color(0xFFFFFFFF), Color(0xFFF4F4F2), Color(0xFF131E29), Color(0xFF3D4954), Color(0xFFE4E4E1), Color(0xFFFE5000), Color(0xFFB83A00), Color(0xFFB3261E))
