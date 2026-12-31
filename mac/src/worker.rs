@@ -704,6 +704,38 @@ mod tests {
     }
 
     #[test]
+    fn a_model_is_fetched_to_the_end_while_other_programs_are_busy() {
+        let mut worker = started("fetch", vec![fine(80)]);
+        worker.busy = || true;
+        let (url, asked) = server(&[TAKEN, TAKEN]);
+        // The model is what that server answers to everything.
+        let piece = json!({
+            "piece_id": "piece-1", "lease": 4, "kind": "bulk", "label": "Writing product descriptions",
+            "deadline_seconds": 600, "max_tokens": 8, "rows": [{"index": 0, "prompt": "Red shirt"}],
+            "model": {
+                "sha256": "11a49f853eb8befe94fef278d487125cd20930b9e41c4c0934394443e7f00878",
+                "bytes": 17,
+                "url": format!("{url}/model"),
+            },
+        });
+        let meta = DeviceMeta {
+            device_id: "test-fetch".to_string(),
+            server_url: url.clone(),
+        };
+        let engine = Path::new("/bin/cat"); // never comes to an answer
+        let piece = serde_json::from_value(piece).unwrap();
+        worker.answer(&meta, &client(&url), engine, piece);
+        assert_eq!(next(&asked).0, "model");
+        assert_eq!(bulk::list_cached_models(&worker.dir).len(), 1, "kept");
+        let (what, body) = next(&asked);
+        assert_eq!(
+            (what.as_str(), &body["reason"]),
+            ("release", &json!("paused"))
+        );
+        std::fs::remove_dir_all(&worker.dir).unwrap();
+    }
+
+    #[test]
     fn pausing_between_two_tries_gives_the_answers_back() {
         let worker = Arc::new(started("pause", vec![fine(80)]));
         let (url, asked) = server(&["503 Service Unavailable", TAKEN]);

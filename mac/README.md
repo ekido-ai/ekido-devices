@@ -41,10 +41,12 @@ cargo run                                              # the invite code is test
 
 ## Where it stands
 
+- On 31 December 2026 an M2 answered 240 rows on the live service in two minutes, after it had fetched the model.
 - It works only while plugged in, on a network that isn't metered (a hotspot, or Low Data Mode), below 40 °C, and while macOS doesn't call the Mac
   hot. A MacBook that can't read its battery's charge or temperature doesn't work either.
-- Your own programs come first. It stops while others use more than 30% of the graphics chip's time or more than 60% of the cores', and
-  goes on when that has been over for 30 seconds. An export that only uses the video chip isn't noticed, and isn't slowed down by the work either.
+- Your own programs come first. It stops when others use more than 30% of the graphics chip's time or more than 60% of the cores' for about eight
+  seconds, and goes on when that has been over for 30 seconds. Drawing the screen doesn't count. An export that only uses the video chip isn't
+  noticed, and isn't slowed down by the work either.
 - When it has to stop, the piece in hand goes back at once with the real reason, also when you pause or quit. It looks again before every try to send
   the answers. Only a lost network doesn't stop it: the answers wait for the network as long as the piece's time runs.
 - While it has a piece the Mac doesn't fall asleep. The display may.
@@ -52,7 +54,7 @@ cargo run                                              # the invite code is test
   by itself, and the server gives the Mac the same piece again when it asks, or somebody else when the piece's time is over.
 - Its answers agree with a phone's and a Windows PC's by the server's own rule (`server/src/agree.rs`), on the 8 rows of
   `windows/engine/test/pieces.json`. GitHub checks that for every change, on a virtual Mac whose graphics chip can do less than a real one.
-- Not tried yet: a bulk run on the live service, a real hotspot, unplugging or warming up in the middle of a piece, a Mac without a battery.
+- Not tried yet: a real hotspot, unplugging or warming up in the middle of a piece, a Mac without a battery.
 - Still to do: several rows at once (the engine answers one at a time), hosting, training.
 
 ## Giving it to others
