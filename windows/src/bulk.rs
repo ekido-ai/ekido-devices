@@ -1233,10 +1233,14 @@ fn friendly_status_error(status: u16, resp: ureq::Response) -> String {
     if let Ok(err) = serde_json::from_str::<ErrorBody>(&body) {
         return match err.error.as_str() {
             "INVITE_INVALID" => "That invite code isn't valid or was already used.".to_string(),
-            "DEVICE_BLOCKED" => "This PC is paused from bulk runs by Ekido.".to_string(),
-            "BAD_SIGNATURE" => "Device signature was rejected. Check your PC clock.".to_string(),
+            "DEVICE_BLOCKED" => format!("This {COMPUTER} is paused from bulk runs by Ekido."),
+            "BAD_SIGNATURE" => {
+                format!("Device signature was rejected. Check your {COMPUTER}'s clock.")
+            }
             "LEASE_ENDED" => "That piece's deadline passed before it could finish.".to_string(),
-            "NOT_ALLOWED_NOW" => "This PC isn't allowed to take a piece right now.".to_string(),
+            "NOT_ALLOWED_NOW" => {
+                format!("This {COMPUTER} isn't allowed to take a piece right now.")
+            }
             "RESULT_INVALID" => "The answers didn't match the piece rules.".to_string(),
             "SLOW_DOWN" => "Too many requests — waiting before trying again.".to_string(),
             code if !err.detail.is_empty() => format!("{code}: {}", err.detail),

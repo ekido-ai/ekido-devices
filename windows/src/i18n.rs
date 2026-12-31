@@ -294,6 +294,11 @@ const TABLE: &[(&str, &str)] = &[
     ("Answering", "जवाब दे रहा है"),
     ("Sending the answers", "जवाब भेज रहा है"),
     ("Paused — too warm", "रुका हुआ — बहुत गर्म है"),
+    ("Paused — no internet", "रुका हुआ — इंटरनेट नहीं है"),
+    (
+        "Paused — other apps need this Mac",
+        "रुका हुआ — दूसरे ऐप को यह Mac चाहिए",
+    ),
     (
         "Closing this window doesn't stop Ekido. Quit it to stop.",
         "खिड़की बंद करने से Ekido नहीं रुकता। रोकने के लिए Quit करें।",

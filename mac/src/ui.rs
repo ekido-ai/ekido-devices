@@ -581,7 +581,7 @@ mod tests {
     fn an_owner_joins_earns_pauses_and_quits(cx: &mut TestAppContext) {
         assert_ne!(crate::bulk::server_url(), crate::bulk::DEFAULT_SERVER_URL);
         let dir = empty_folder("owner");
-        let worker = Arc::new(Worker::new(dir.clone(), true));
+        let worker = Arc::new(Worker::new(dir.clone(), true).plugged_in());
         let working = std::thread::spawn({
             let worker = Arc::clone(&worker);
             move || worker.run_until_quit()

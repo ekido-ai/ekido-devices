@@ -10,6 +10,7 @@ mod i18n;
 #[path = "../../windows/src/input.rs"]
 #[allow(dead_code)]
 mod input;
+mod load;
 mod mac;
 mod network;
 mod platform;
@@ -23,11 +24,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use bulk::{BulkClient, DeviceMeta};
+use bulk::DeviceMeta;
 use worker::Worker;
 
 const USAGE: &str = "usage: ekido-mac                       opens the window\n\
-  \x20      ekido-mac join <invite code> | work | earned\n\
+  \x20      ekido-mac join                  asks for the invite code\n\
+  \x20      ekido-mac work | earned\n\
   In a debug build only:\n\
   EKIDO_ENGINE_BIN     another ekido-engine than the one beside this program\n\
   EKIDO_DEVICES_URL    another device service, such as http://127.0.0.1:8030 for fake/phones.mjs";
@@ -43,8 +45,8 @@ fn main() -> ExitCode {
                     ui::run(worker);
                     Ok(())
                 }
-                ["join", invite] => {
-                    Worker::new(dir, true).join(invite)?;
+                ["join"] => {
+                    Worker::new(dir, true).join(&ask_for_invite()?)?;
                     println!("Joined. Run: ekido-mac work");
                     Ok(())
                 }
@@ -60,6 +62,16 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The code isn't taken as an argument: the shell would keep it in its history, and other programs could read it.
+fn ask_for_invite() -> Result<String, String> {
+    eprint!("Invite code: ");
+    let mut invite = String::new();
+    std::io::stdin()
+        .read_line(&mut invite)
+        .map_err(|e| e.to_string())?;
+    Ok(invite)
 }
 
 fn data_dir() -> Result<PathBuf, String> {
@@ -90,14 +102,13 @@ fn work(dir: PathBuf) -> Result<(), String> {
 }
 
 fn joined(dir: &std::path::Path) -> Result<DeviceMeta, String> {
-    DeviceMeta::load(dir)
-        .ok_or("This Mac hasn't joined yet. Run: ekido-mac join <invite code>".to_string())
+    DeviceMeta::load(dir).ok_or("This Mac hasn't joined yet. Run: ekido-mac join".to_string())
 }
 
 fn earned(dir: &std::path::Path) -> Result<(), String> {
     let meta = joined(dir)?;
-    let client = BulkClient::new(meta.server_url.clone(), bulk::load_identity(dir)?)?;
-    let me = client.me(&meta.device_id)?;
+    let me = worker::connect(dir, &meta)?.me(&meta.device_id)?;
+    println!("Test money, for answers that were accepted.");
     println!(
         "Today: {} ({} rows)",
         bulk::format_milli_paise(me.today.milli_paise),

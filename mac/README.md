@@ -5,7 +5,7 @@ earned. It needs macOS 13.3 or newer, and Apple's own chip. Only an M2 with macO
 
 The client (`windows/src/bulk.rs`), the engine (`windows/engine/main.cpp`), the colours, the text box and the Hindi are the Windows app's, so
 there is one copy of each. The Mac's own parts are the window (`src/ui.rs`), the work loop (`src/worker.rs`), its power, heat and network
-(`src/mac.rs`, `src/network.rs`) and the key's place in the Keychain (`src/platform.rs`).
+(`src/mac.rs`, `src/network.rs`), what other programs need (`src/load.rs`) and what it keeps in the Keychain (`src/platform.rs`).
 
 ## Build and open it
 
@@ -19,7 +19,7 @@ open target/Ekido.app
 This app only talks to the live service. The same from a terminal:
 
 ```bash
-target/Ekido.app/Contents/MacOS/ekido-mac join <invite code>      # then: work, earned
+target/Ekido.app/Contents/MacOS/ekido-mac join      # asks for the invite code; then: work, earned
 ```
 
 **Join with the build you keep.** The device key is in the login Keychain, and macOS gives it only to the program that put it there. After a
@@ -42,12 +42,17 @@ cargo run                                              # the invite code is test
 ## Where it stands
 
 - It works only while plugged in, on a network that isn't metered (a hotspot, or Low Data Mode), below 40 °C, and while macOS doesn't call the Mac
-  hot. Otherwise it gives the piece in hand back, also when you pause or quit.
+  hot. A MacBook that can't read its battery's charge or temperature doesn't work either.
+- Your own programs come first. It stops while others use more than 30% of the graphics chip's time, or while the cores are more than 60% busy, and
+  goes on when that has been over for 30 seconds. An export that only uses the video chip isn't noticed, and isn't slowed down by the work either.
+- When it has to stop, the piece in hand goes back at once with the real reason, also when you pause or quit. It looks again before every try to send
+  the answers. Only a lost network doesn't stop it: the answers wait for the network as long as the piece's time runs.
 - While it has a piece the Mac doesn't fall asleep. The display may.
-- After a crash or a Force Quit the engine stops by itself, and the server hands the piece to somebody else when its time is over.
+- Finished answers that the server didn't get are kept in the Keychain and sent after the next start. After a crash or a Force Quit the engine stops
+  by itself, and the server gives the Mac the same piece again when it asks, or somebody else when the piece's time is over.
 - Its answers agree with a phone's and a Windows PC's by the server's own rule (`server/src/agree.rs`), on the 8 rows of
-  `windows/engine/test/pieces.json`.
-- Not tried yet: the live service and its model, a real hotspot, unplugging or warming up in the middle of a piece, a Mac without a battery.
+  `windows/engine/test/pieces.json`. GitHub checks that for every change.
+- Not tried yet: a bulk run on the live service, a real hotspot, unplugging or warming up in the middle of a piece, a Mac without a battery.
 - Still to do: several rows at once (the engine answers one at a time), hosting, training.
 
 ## Giving it to others
