@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::bulk::BulkSnapshot;
 use crate::config::{self, MAX_LOG_LINES, Settings};
 use crate::earnings::EarningsSummary;
 use crate::gpu::GpuStatus;
@@ -45,6 +46,8 @@ pub struct Snapshot {
     pub gpu: GpuStatus,
     pub start_with_windows: bool,
     pub device_linked: bool,
+    pub bulk_linked: bool,
+    pub bulk: BulkSnapshot,
 }
 
 /// Editable non-secret settings exposed to the window.
@@ -91,6 +94,8 @@ pub struct InnerState {
     pub gpu: GpuStatus,
     pub start_with_windows: bool,
     pub device_linked: bool,
+    pub bulk_linked: bool,
+    pub bulk: BulkSnapshot,
 }
 
 impl InnerState {
@@ -100,6 +105,8 @@ impl InnerState {
         kit_installed: bool,
         start_with_windows: bool,
         device_linked: bool,
+        bulk_linked: bool,
+        bulk: BulkSnapshot,
     ) -> Self {
         let (state, detail) = if kit_installed {
             (State::Paused, "Ready to start earning".to_string())
@@ -126,6 +133,8 @@ impl InnerState {
             gpu: GpuStatus::Unavailable,
             start_with_windows,
             device_linked,
+            bulk_linked,
+            bulk,
         }
     }
 
@@ -164,6 +173,8 @@ impl InnerState {
             gpu: self.gpu.clone(),
             start_with_windows: self.start_with_windows,
             device_linked: self.device_linked,
+            bulk_linked: self.bulk_linked,
+            bulk: self.bulk.clone(),
         }
     }
 }
@@ -206,7 +217,11 @@ pub fn redact_secrets(input: &str) -> String {
                 "[redacted-token]",
             ),
             (
-                Regex::new(r"(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|token|cookie|authorization)\s*[:=]\s*[^\s,;]+").unwrap(),
+                Regex::new(r#"(?i)\bekido_session\s*=\s*[^\s;,"']+"#).unwrap(),
+                "ekido_session=[redacted]",
+            ),
+            (
+                Regex::new(r#"(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|token|cookie|authorization)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)"#).unwrap(),
                 "$1=[redacted]",
             ),
         ]
@@ -246,6 +261,19 @@ mod tests {
             r"Key is in ~\.ekido"
         );
         assert_eq!(hide_home("unchanged", ""), "unchanged");
+    }
+
+    #[test]
+    fn redacts_bare_session_and_quoted_secrets() {
+        let out = redact_secrets(
+            r#"ekido_session=abc123def456; token="quoted secret value" password='my pass'"#,
+        );
+        assert!(!out.contains("abc123def456"));
+        assert!(!out.contains("quoted secret value"));
+        assert!(!out.contains("my pass"));
+        assert!(out.contains("ekido_session=[redacted]"));
+        assert!(out.contains("token=[redacted]"));
+        assert!(out.contains("password=[redacted]"));
     }
 
     #[test]

@@ -187,7 +187,7 @@ class WorkService : Service() {
                             synchronized(lock) { holds = true; Engine.stop(blocker() != null) }
                             loaded = open(file).also { Live.using(it.model) }
                         }
-                        // The NPU is at its best with many rows at once, so the phone asks for more of the same work.
+                        // Fill a batch with matching pieces. The engine splits a piece if it needs fewer rows.
                         val rows = Engine.rows(loaded!!.model)
                         while (pieces.sumOf { it.prompts.size } < rows && blocker() == null) {
                             val more = api.lease(condition, models.have(), pieces) ?: break
@@ -232,14 +232,14 @@ class WorkService : Service() {
         if (memory.availMem > NPU_ROOM && times < NPU_TRIES) {
             // Written before and removed after the first answers: if the phone's library takes the app down, it isn't tried for ever.
             tried.writeText("${times + 1}")
-            val model = Engine.load(file.path, file.path + ".npu")
+            val model = Engine.load(file.path, file.path + ".npu", tune = true)
             if (model != 0L) {
-                val npu = Engine.rows(model) > 16
+                val npu = Engine.npu(model)
                 if (!npu) npuFailed(file)
                 return Loaded(file, model, npu)
             }
         }
-        val model = Engine.load(file.path, null)
+        val model = Engine.load(file.path, null, tune = true)
         if (model == 0L) throw IOException("the model could not be loaded")
         return Loaded(file, model, false)
     }

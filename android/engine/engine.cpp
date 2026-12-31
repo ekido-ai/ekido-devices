@@ -20,6 +20,7 @@
 #include "llama.h"
 #include "npu.h"
 #include "scorer.h"
+#include "tune.h"
 
 namespace {
 
@@ -31,12 +32,9 @@ void report(const char* format, T... values) {
     __android_log_print(ANDROID_LOG_INFO, "ekido-engine", format, values...);
     if (std::getenv("EKIDO_TIMES")) { std::fprintf(stderr, format, values...); std::fputc('\n', stderr); }
 }
-constexpr int kSlots = 16;  // measured on a Cortex-A78 phone: 16 rows at once is the fastest, and 20 is several times slower
 constexpr int kMaxContext = 16384;
-constexpr int kThreads = 4;
+constexpr int kThreads = tune::kDefault.threads;
 int groups = 2;  // of rows, with the NPU: one is on the CPU while another is on the NPU
-
-int core_of[kThreads] = {-1, -1, -1, -1};  // of each thread of a group; 0 is the one that calls the library
 
 bool stay_on(int core) {
     cpu_set_t set;
@@ -47,25 +45,15 @@ bool stay_on(int core) {
 
 // Gives this thread and each helper a fast core of its own. Android otherwise wakes a helper on the core of the thread that woke it,
 // and the two then wait for each other: one step took 5 ms instead of a fraction of one. If Android doesn't allow it, nothing changes.
-void use_fast_cores(ggml_threadpool_params& params) {
-    std::vector<std::pair<long, int>> cores;
-    for (int cpu = 0; cpu < 16; cpu++) {
-        const std::string path = "/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/cpufreq/cpuinfo_max_freq";
-        if (FILE* file = std::fopen(path.c_str(), "r")) {
-            long hz = 0;
-            if (std::fscanf(file, "%ld", &hz) == 1) cores.emplace_back(-hz, cpu);
-            std::fclose(file);
-        }
-    }
-    if (cores.size() < kThreads) return;
-    std::sort(cores.begin(), cores.end());
+void use_fast_cores(ggml_threadpool_params& params, std::vector<int>& core_of, std::vector<int> chosen) {
+    const int count = static_cast<int>(core_of.size());
+    if (static_cast<int>(chosen.size()) < count) return;
+    chosen.resize(count);
     // The library hands the cores to the helpers in order and leaves the last one to the thread that calls it.
-    int chosen[kThreads];
-    for (int i = 0; i < kThreads; i++) chosen[i] = cores[i].second;
-    std::sort(chosen, chosen + kThreads);
-    if (!stay_on(chosen[kThreads - 1])) return;
-    for (int i = 0; i < kThreads; i++) {
-        core_of[i] = chosen[(i + kThreads - 1) % kThreads];
+    std::sort(chosen.begin(), chosen.end());
+    if (!stay_on(chosen.back())) return;
+    for (int i = 0; i < count; i++) {
+        core_of[i] = chosen[(i + count - 1) % count];
         params.cpumask[chosen[i]] = true;
     }
     params.strict_cpu = true;
@@ -73,7 +61,7 @@ void use_fast_cores(ggml_threadpool_params& params) {
 
 // Android forgets which cores the threads chose whenever the app comes to the front or leaves it. So every thread of a group takes its
 // core again from time to time; it costs a small fraction of a millisecond.
-void take_cores(ggml_threadpool* threads) {
+void take_cores(ggml_threadpool* threads, const std::vector<int>& core_of) {
     if (core_of[0] < 0) return;
     alignas(16) char memory[16384];
     ggml_context* ctx = ggml_init({sizeof(memory), memory, false});
@@ -81,8 +69,11 @@ void take_cores(ggml_threadpool* threads) {
     ggml_tensor* one = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);
     ggml_set_f32(one, 0);
     ggml_cgraph* graph = ggml_new_graph_custom(ctx, 4, false);
-    ggml_build_forward_expand(graph, ggml_map_custom1(ctx, one, [](ggml_tensor*, const ggml_tensor*, int thread, int, void*) { stay_on(core_of[thread]); }, GGML_N_TASKS_MAX, nullptr));
-    ggml_cplan plan = ggml_graph_plan(graph, kThreads, threads);
+    auto pin = [](ggml_tensor*, const ggml_tensor*, int thread, int, void* cores) {
+        stay_on(static_cast<const int*>(cores)[thread]);
+    };
+    ggml_build_forward_expand(graph, ggml_map_custom1(ctx, one, pin, GGML_N_TASKS_MAX, const_cast<int*>(core_of.data())));
+    ggml_cplan plan = ggml_graph_plan(graph, static_cast<int>(core_of.size()), threads);
     std::vector<uint8_t> work(plan.work_size);
     plan.work_data = work.data();
     ggml_graph_compute(graph, &plan);
@@ -91,11 +82,18 @@ void take_cores(ggml_threadpool* threads) {
 
 // The model and its helper threads. Without threads of its own, llama.cpp starts new ones for every word, which was up to 2.5 times slower on a phone.
 struct Loaded {
-    llama_model* model;
-    ggml_threadpool* threads;
+    llama_model* model = nullptr;
+    ggml_threadpool* threads = nullptr;
     std::unique_ptr<Scorer> scorer;  // null: score every word
     std::unique_ptr<Npu> npu;        // null: the CPU does everything
     std::unique_ptr<Fast> fast;      // with the NPU: does all the work, and `model` only knows the words
+    tune::Setting setting = tune::kDefault;
+    std::vector<int> core_of;
+    tune::Clock::time_point deadline = tune::Clock::time_point::max();
+
+    bool stopped() const {
+        return stop_now || (deadline != tune::Clock::time_point::max() && tune::Clock::now() >= deadline);
+    }
 };
 
 void add(llama_batch& batch, llama_token token, int pos, int first, int count, bool logits) {
@@ -142,8 +140,9 @@ bool answer(const Loaded& loaded, Row* rows, int count, int max_tokens) {
     params.n_batch = std::max(total, count);
     params.n_ubatch = std::min(256, static_cast<int>(params.n_batch));
     params.n_outputs_max = count;  // otherwise it keeps room for a score of every word in the vocabulary, for every word it reads
-    params.n_threads = params.n_threads_batch = kThreads;
-    params.abort_callback = [](void*) { return stop_now.load(); };
+    params.n_threads = params.n_threads_batch = loaded.setting.threads;
+    params.abort_callback = [](void* data) { return static_cast<const Loaded*>(data)->stopped(); };
+    params.abort_callback_data = const_cast<Loaded*>(&loaded);
     // After the first word the model hands over what it ended with, and Scorer picks the word.
     params.pooling_type = LLAMA_POOLING_TYPE_LAST;
     if (step_times != nullptr) params.cb_eval = time_step;
@@ -170,8 +169,8 @@ bool answer(const Loaded& loaded, Row* rows, int count, int max_tokens) {
     std::vector<float> states;
     std::vector<llama_token> picked;
     for (int step = 0; batch.n_tokens > 0; step++) {
-        if (step % 16 == 0) take_cores(loaded.threads);
-        if (stop_now || llama_decode(context, batch) != 0) {
+        if (step % 16 == 0) take_cores(loaded.threads, loaded.core_of);
+        if (loaded.stopped() || llama_decode(context, batch) != 0) {
             ok = false;
             break;
         }
@@ -238,28 +237,6 @@ bool answer_on_npu(const Loaded& loaded, std::vector<Row>& rows, int max_tokens)
     return ok;
 }
 
-// With `saved` it tries the NPU first, and keeps the prepared form there, because preparing takes about half a minute.
-Loaded* open_model(const char* path, const char* saved = nullptr) {
-    ggml_threadpool_params params = ggml_threadpool_params_default(kThreads);
-    use_fast_cores(params);
-    if (std::unique_ptr<Npu> npu = saved ? Npu::open(path, saved) : nullptr) {
-        llama_model_params only = llama_model_default_params();
-        only.vocab_only = true;
-        llama_model* model = llama_model_load_from_file(path, only);
-        std::unique_ptr<Fast> fast = model ? Fast::open(path, model, *npu, {core_of, core_of + kThreads}) : nullptr;
-        if (fast) return new Loaded{model, nullptr, nullptr, std::move(npu), std::move(fast)};
-        if (model) llama_model_free(model);
-    }
-    llama_model* model = llama_model_load_from_file(path, llama_model_default_params());
-    if (model == nullptr) return nullptr;
-    ggml_threadpool* threads = ggml_threadpool_new(&params);
-    if (threads == nullptr) {
-        llama_model_free(model);
-        return nullptr;
-    }
-    return new Loaded{model, threads, Scorer::open(path, model, threads, kThreads), nullptr, nullptr};
-}
-
 // False when stopped, or when a row doesn't fit.
 bool run_rows(const Loaded& loaded, const std::vector<std::string>& prompts, int max_tokens, std::vector<Row>& rows) {
     const llama_vocab* vocab = llama_model_get_vocab(loaded.model);
@@ -275,9 +252,9 @@ bool run_rows(const Loaded& loaded, const std::vector<std::string>& prompts, int
     }
     if (loaded.fast) return answer_on_npu(loaded, rows, max_tokens);
     for (int from = 0; from < count;) {
-        // As many rows as fit, at most kSlots.
+        if (loaded.stopped()) return false;
         int n = 0, words = 0;
-        while (n < kSlots && from + n < count) {
+        while (n < loaded.setting.rows && from + n < count) {
             words += static_cast<int>(rows[from + n].prompt.size()) + max_tokens;
             if (words > kMaxContext) break;
             n++;
@@ -286,6 +263,108 @@ bool run_rows(const Loaded& loaded, const std::vector<std::string>& prompts, int
         from += n;
     }
     return true;
+}
+
+bool configure(Loaded& loaded, const char* path, const std::vector<tune::Core>& cores, tune::Setting setting) {
+    if (!loaded.threads || loaded.setting.threads != setting.threads) {
+        auto params = ggml_threadpool_params_default(setting.threads);
+        std::vector<int> chosen, core_of(setting.threads, -1);
+        for (auto core : cores) chosen.push_back(core.id);
+        use_fast_cores(params, core_of, chosen);
+        ggml_threadpool* pool = ggml_threadpool_new(&params);
+        if (!pool) return false;
+        if (loaded.threads) {
+            if (loaded.scorer) loaded.scorer->use_threads(pool, setting.threads);
+            ggml_threadpool_free(loaded.threads);
+        } else {
+            loaded.scorer = Scorer::open(path, loaded.model, pool, setting.threads);
+        }
+        loaded.threads = pool;
+        loaded.core_of = std::move(core_of);
+    }
+    loaded.setting = setting;
+    return true;
+}
+
+tune::Setting choose(Loaded& loaded, const char* path, const std::vector<tune::Core>& cores, bool tune) {
+    const std::string file = std::string(path) + ".setting";
+    tune::Setting setting;
+    if (tune::read(file, cores, setting)) return setting;
+    const int count = static_cast<int>(cores.size());
+    if (!tune || count < 2 || stop_now) return tune::baseline(count);
+
+    const char* names[] = {"t-shirt", "sweater", "top", "jumper"};
+    const char* colours[] = {"navy", "red", "green", "white"};
+    const char* sizes[] = {"S", "M", "L", "XL"};
+    std::vector<std::string> prompts;
+    for (int i = 0; i < 32; i++) {
+        prompts.push_back(std::string("Write a short, friendly product description from these details.\nProduct: name: ") +
+                          names[i % 4] + "; material: cotton; colour: " + colours[i / 4 % 4] +
+                          "; size: " + sizes[(i + i / 16) % 4] + "; feature: crew neck\nDescription:");
+    }
+    const std::vector<std::string> first(prompts.begin(), prompts.begin() + 16);
+    loaded.deadline = tune::Clock::now() + tune::kLimit;
+    using Trial = tune::Trial<std::vector<std::pair<int, std::string>>>;
+    bool cold = true;
+    auto measure = [&](tune::Setting candidate) -> Trial {
+        if (!configure(loaded, path, cores, candidate) || loaded.stopped()) return {};
+        std::vector<Row> rows;
+        // Fault in the model pages before timing the default.
+        if (cold && !run_rows(loaded, {prompts.front()}, 2, rows)) return {};
+        constexpr int kWords = 8;
+        const auto start = ggml_time_us();
+        if (!run_rows(loaded, candidate.rows == 32 ? prompts : first, kWords, rows)) return {};
+        const auto elapsed = ggml_time_us() - start;
+        cold = false;
+        Trial trial;
+        int tokens = 0;
+        for (const Row& row : rows) {
+            if (row.tokens != kWords) return {};
+            tokens += row.tokens;
+            if (trial.answers.size() < first.size()) trial.answers.emplace_back(row.tokens, row.text);
+        }
+        if (elapsed > 0) trial.speed = tokens * 1e6 / elapsed;
+        return trial;
+    };
+    bool save;
+    setting = tune::search(count, measure, [] { return stop_now.load(); }, save);
+    loaded.deadline = tune::Clock::time_point::max();
+    if (!stop_now && save) tune::save(file, cores, setting);
+    return setting;
+}
+
+// With `saved` it tries the NPU first, and keeps the prepared form there, because preparing takes about half a minute.
+Loaded* open_model(const char* path, const char* saved, bool tune) {
+    // Keep the NPU's four cores in their original clock order.
+    auto cores = tune::strongest();
+    if (saved) {
+        auto params = ggml_threadpool_params_default(kThreads);
+        std::vector<std::pair<long, int>> clocks;
+        for (auto core : cores) if (core.frequency) clocks.emplace_back(-core.frequency, core.id);
+        std::sort(clocks.begin(), clocks.end());
+        std::vector<int> chosen;
+        for (auto [clock, id] : clocks) chosen.push_back(id);
+        std::vector<int> core_of(kThreads, -1);
+        use_fast_cores(params, core_of, chosen);
+        if (std::unique_ptr<Npu> npu = Npu::open(path, saved)) {
+            llama_model_params only = llama_model_default_params();
+            only.vocab_only = true;
+            llama_model* model = llama_model_load_from_file(path, only);
+            std::unique_ptr<Fast> fast = model ? Fast::open(path, model, *npu, core_of) : nullptr;
+            if (fast) return new Loaded{model, nullptr, nullptr, std::move(npu), std::move(fast)};
+            if (model) llama_model_free(model);
+        }
+    }
+    llama_model* model = llama_model_load_from_file(path, llama_model_default_params());
+    if (model == nullptr) return nullptr;
+    auto loaded = std::make_unique<Loaded>();
+    loaded->model = model;
+    const auto setting = choose(*loaded, path, cores, tune);
+    if (!configure(*loaded, path, cores, setting) && !configure(*loaded, path, cores, tune::baseline(static_cast<int>(cores.size())))) {
+        llama_model_free(model);
+        return nullptr;
+    }
+    return loaded.release();
 }
 
 }  // namespace
@@ -303,12 +382,12 @@ JNIEXPORT jboolean JNICALL Java_xyz_ekido_app_Engine_supported(JNIEnv*, jclass) 
     return text.find("asimddp") != std::string::npos && text.find("fphp") != std::string::npos;
 }
 
-JNIEXPORT jlong JNICALL Java_xyz_ekido_app_Engine_load(JNIEnv* env, jclass, jstring path, jstring prepared) {
+JNIEXPORT jlong JNICALL Java_xyz_ekido_app_Engine_load(JNIEnv* env, jclass, jstring path, jstring prepared, jboolean tune) {
     llama_log_set([](ggml_log_level, const char*, void*) {}, nullptr);
     llama_backend_init();
     const char* name = env->GetStringUTFChars(path, nullptr);
     const char* saved = prepared ? env->GetStringUTFChars(prepared, nullptr) : nullptr;
-    Loaded* loaded = open_model(name, saved);
+    Loaded* loaded = open_model(name, saved, tune);
     if (saved) env->ReleaseStringUTFChars(prepared, saved);
     env->ReleaseStringUTFChars(path, name);
     return reinterpret_cast<jlong>(loaded);
@@ -325,7 +404,12 @@ JNIEXPORT void JNICALL Java_xyz_ekido_app_Engine_free(JNIEnv*, jclass, jlong han
 
 // How many rows it answers at its best speed: enough for every group on the NPU, or one group on the CPU.
 JNIEXPORT jint JNICALL Java_xyz_ekido_app_Engine_rows(JNIEnv*, jclass, jlong handle) {
-    return reinterpret_cast<Loaded*>(handle)->npu ? Npu::kRows * groups : kSlots;
+    const auto* loaded = reinterpret_cast<Loaded*>(handle);
+    return loaded->npu ? Npu::kRows * groups : loaded->setting.rows;
+}
+
+JNIEXPORT jboolean JNICALL Java_xyz_ekido_app_Engine_npu(JNIEnv*, jclass, jlong handle) {
+    return reinterpret_cast<Loaded*>(handle)->npu != nullptr;
 }
 
 JNIEXPORT void JNICALL Java_xyz_ekido_app_Engine_stop(JNIEnv*, jclass, jboolean stop) { stop_now = stop; }

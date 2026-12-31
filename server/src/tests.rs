@@ -137,8 +137,12 @@ impl Phone {
     }
 
     async fn join_with(&mut self, app: &impl Api, invite: &str) -> (u16, Value) {
+        self.join_as(app, invite, "android").await
+    }
+
+    async fn join_as(&mut self, app: &impl Api, invite: &str, platform: &str) -> (u16, Value) {
         self.id = "new".into();
-        let body = json!({"invite": invite, "public_key": self.key.public_key(), "platform": "android", "app_version": "0.1", "hardware": "Test phone"});
+        let body = json!({"invite": invite, "public_key": self.key.public_key(), "platform": platform, "app_version": "0.1", "hardware": "Test phone"});
         let answer = self.call(app, "POST", "/v1/devices/join", body).await;
         if answer.0 == 201 {
             self.id = answer.1["device_id"].as_str().unwrap().into();
@@ -382,6 +386,11 @@ async fn a_made_up_answer_is_found_and_not_paid() {
         204,
         "never both copies to one phone"
     );
+    let waiting = view(&app, run).await;
+    assert_eq!(
+        (&waiting["rows_done"], &waiting["rows_to_check"]),
+        (&json!(0), &json!(5))
+    );
     let (_, piece) = a.lease(&app).await;
     a.answer(&app, &piece, None).await;
     assert_eq!(view(&app, run).await["rows_done"], 0, "they don't agree");
@@ -389,6 +398,7 @@ async fn a_made_up_answer_is_found_and_not_paid() {
     b.answer(&app, &piece, None).await;
 
     assert_eq!(view(&app, run).await["status"], "done");
+    assert_eq!(view(&app, run).await["rows_to_check"], 0);
     assert_eq!(a.paid(&app).await.0, 5);
     assert_eq!(b.paid(&app).await.0, 5);
     assert_eq!(liar.paid(&app).await, (0, 0));
@@ -619,6 +629,62 @@ async fn a_warm_or_unplugged_phone_gets_nothing_and_a_released_piece_moves_on() 
     let (_, moved) = b.lease(&app).await;
     assert_eq!(moved["piece_id"], piece["piece_id"]);
     assert_eq!(moved["lease"], 2);
+}
+
+#[actix_web::test]
+async fn the_platform_sees_one_device_its_key_and_what_it_earned() {
+    let (app, store) = service!();
+    start(&app, &store, 5, 1).await;
+    let phone = Phone::join(&app).await;
+    let (_, piece) = phone.lease(&app).await;
+    assert_eq!(phone.answer(&app, &piece, None).await.0, 200);
+    let path = format!("/internal/devices/{}", phone.id);
+    let (status, seen) = ours(&app, "GET", &path, Value::Null).await;
+    assert_eq!(
+        (status, &seen["public_key"]),
+        (200, &json!(phone.key.public_key()))
+    );
+    assert_eq!(
+        (&seen["platform"], &seen["blocked"]),
+        (&json!("android"), &json!(false))
+    );
+    let me = phone
+        .call(&app, "GET", "/v1/devices/me", Value::Null)
+        .await
+        .1;
+    assert_eq!(seen["earned"], me);
+    let nobody = format!("/internal/devices/{}", Uuid::new_v4());
+    assert_eq!(ours(&app, "GET", &nobody, Value::Null).await.0, 404);
+}
+
+#[actix_web::test]
+async fn a_pc_without_a_battery_works_and_a_phone_that_hides_its_battery_does_not() {
+    let (app, store) = service!();
+    start(&app, &store, 5, 1).await;
+    let ask = json!({"condition": {"charging": true, "unmetered": true}, "models": []});
+    let phone = Phone::join(&app).await;
+    let (status, answer) = phone
+        .call(&app, "POST", "/v1/work/lease", ask.clone())
+        .await;
+    assert_eq!((status, &answer["error"]), (422, &json!("REQUEST_INVALID")));
+
+    for platform in ["windows", "mac"] {
+        let mut pc = Phone {
+            key: Identity::create().unwrap(),
+            id: String::new(),
+        };
+        let invite = ours(&app, "POST", "/internal/invites", Value::Null).await.1;
+        let joined = pc
+            .join_as(&app, invite["invite"].as_str().unwrap(), platform)
+            .await;
+        assert_eq!(joined.0, 201);
+        let (status, _) = pc.call(&app, "POST", "/v1/work/lease", ask.clone()).await;
+        assert_eq!(
+            status,
+            if platform == "windows" { 200 } else { 204 },
+            "one piece, for the first"
+        );
+    }
 }
 
 #[actix_web::test]

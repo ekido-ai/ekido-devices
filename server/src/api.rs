@@ -51,6 +51,7 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
                 .app_data(web::PayloadConfig::new(MAX_ROWS * MAX_PROMPT_BYTES))
                 .route("/invites", web::post().to(invite))
                 .route("/devices", web::get().to(devices))
+                .route("/devices/{id}", web::get().to(one_device))
                 .route("/devices/{id}/block", web::post().to(block))
                 .route("/runs", web::post().to(add_run))
                 .route("/runs/{id}", web::get().to(run))
@@ -179,6 +180,14 @@ async fn me(req: HttpRequest, body: web::Bytes, state: web::Data<State>) -> Answ
 async fn lease(req: HttpRequest, body: web::Bytes, state: web::Data<State>) -> Answer {
     let device = signed_in(&req, &body, &state.store).await?;
     let ask: LeaseRequest = parse(&body)?;
+    // Only a PC may have no battery: a phone that hides its heat gets no work.
+    if !ask.condition.has_battery_readings() && !state.store.is_pc(device).await? {
+        return Err(ApiError::new(
+            422,
+            "REQUEST_INVALID",
+            "Send the battery's charge and temperature.",
+        ));
+    }
     if !ask.condition.may_work() {
         return Err(ApiError::new(
             409,
@@ -260,6 +269,11 @@ async fn invite(req: HttpRequest, state: web::Data<State>) -> Answer {
 async fn devices(req: HttpRequest, state: web::Data<State>) -> Answer {
     internal(&req, &state)?;
     Ok(HttpResponse::Ok().json(serde_json::json!({"devices": state.store.devices().await?})))
+}
+
+async fn one_device(req: HttpRequest, id: web::Path<Uuid>, state: web::Data<State>) -> Answer {
+    internal(&req, &state)?;
+    Ok(HttpResponse::Ok().json(state.store.one(*id).await?))
 }
 
 async fn block(req: HttpRequest, id: web::Path<Uuid>, state: web::Data<State>) -> Answer {

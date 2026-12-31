@@ -63,6 +63,16 @@ After a 204 the app waits: 30 seconds, then longer each time, up to 2 minutes.
 It works only while charging, on Wi-Fi that isn't metered, and with the battery under 40 °C. If one of these changes, or the owner taps pause, the app
 stops and releases the piece. The server also refuses a lease when the reported condition doesn't allow work.
 
+## A PC
+
+A Windows PC or a Mac uses the same routes and joins with `"platform": "windows"` or `"platform": "mac"`.
+
+- **A desktop has no battery.** It sends `"condition": {"charging": true, "unmetered": true}` and leaves the two battery readings out. A laptop sends all
+  four, and works only while plugged in. A phone that leaves them out gets 422.
+- **The owner's games come first.** When a game starts, the app stops and releases the piece with the reason `paused`.
+- **One job at a time on the GPU.** A training job (the provider kit) comes before pieces. The app releases its pieces when a training job starts.
+- **The GPU's own heat isn't checked by the server.** The app watches it, stops when it is too hot and releases with the reason `warm`.
+
 ## Errors
 
 `{"error": "CODE", "detail": "..."}`: 401 `BAD_SIGNATURE`, 403 `INVITE_INVALID` or `DEVICE_BLOCKED`, 409 `LEASE_ENDED` or `NOT_ALLOWED_NOW`,

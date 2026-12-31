@@ -361,8 +361,8 @@ fn show_menu(window: HWND) {
             thread::spawn(move || ctx.toggle());
         }
         MENU_QUIT => {
-            // Stop the work before leaving, so nothing is left running.
-            ctx.process.stop();
+            // Stop the kit, the bulk engine, and release any active bulk piece before leaving.
+            ctx.stop_for_quit();
             // SAFETY: removes the icon added above.
             unsafe { Shell_NotifyIconW(NIM_DELETE, &icon_data(window)) };
             std::process::exit(0);

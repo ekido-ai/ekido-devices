@@ -92,7 +92,7 @@ export function createPhones({ prompts, model, invite = "test-invite", log = () 
     }
     if (data.answers.length !== PIECE_ROWS || data.answers.some((row, i) => row.index !== i || row.tokens > 128)) throw new Refused(422, "RESULT_INVALID");
     const tokens = data.answers.reduce((sum, row) => sum + row.tokens, 0);
-    log("done", `${tokens} tokens in ${data.milliseconds} ms, ${data.condition.battery_temp_dc / 10} C, ${data.condition.battery_percent}%`, JSON.stringify(data.answers[0].text.slice(0, 100)));
+    log("done", `${tokens} tokens in ${data.milliseconds} ms, ${data.condition.battery_temp_dc === undefined ? "no battery" : `${data.condition.battery_temp_dc / 10} C, ${data.condition.battery_percent}%`}`, JSON.stringify(data.answers[0].text.slice(0, 100)));
     device.hands.delete(pieceId);
     device.done.add(pieceId);
     Object.assign(device, { rows: device.rows + PIECE_ROWS, pieces: device.pieces + 1 });

@@ -220,7 +220,8 @@ pub struct Prepared {
 #[derive(Clone)]
 pub struct Client {
     session: Arc<Mutex<Option<String>>>,
-    file: PathBuf,
+    /// `None` for detached or snapshot clients that must never touch the saved session file.
+    file: Option<PathBuf>,
 }
 
 fn agent(timeout_secs: u64) -> ureq::Agent {
@@ -253,15 +254,33 @@ fn refused(status: u16, body: &Value) -> ApiError {
     }
 }
 
-/// The one-time token in a pasted sign-in link, or the pasted text if it is the token itself.
+/// The one-time token in a pasted sign-in link (only `ekido://` or `https://ekido.xyz` /
+/// `https://*.ekido.xyz`), or the pasted text if it is the bare token itself.
 pub fn token_from(pasted: &str) -> Option<String> {
     let pasted = pasted.trim().trim_matches(['<', '>', '"']);
-    let token = match pasted.split_once("token=") {
-        Some((_, rest)) => rest.split(['&', '#']).next().unwrap_or_default(),
-        None if pasted.contains("://") => return None,
-        None => pasted,
-    };
-    (!token.is_empty() && !token.contains(char::is_whitespace)).then(|| token.to_string())
+    if pasted.contains("://") {
+        let lower = pasted.to_ascii_lowercase();
+        let allowed = if lower.starts_with("ekido://") {
+            true
+        } else if let Some(rest) = lower.strip_prefix("https://") {
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            let host = authority.split(':').next().unwrap_or_default();
+            host == "ekido.xyz" || host.ends_with(".ekido.xyz")
+        } else {
+            false
+        };
+        if !allowed {
+            return None;
+        }
+        let (_, after) = pasted.split_once("token=")?;
+        let token = after.split(['&', '#']).next().unwrap_or_default();
+        return (!token.is_empty() && !token.contains(char::is_whitespace))
+            .then(|| token.to_string());
+    }
+    if pasted.contains("token=") {
+        return None;
+    }
+    (!pasted.is_empty() && !pasted.contains(char::is_whitespace)).then(|| pasted.to_string())
 }
 
 impl Client {
@@ -273,7 +292,7 @@ impl Client {
             .and_then(|bytes| String::from_utf8(bytes).ok());
         Self {
             session: Arc::new(Mutex::new(session)),
-            file,
+            file: Some(file),
         }
     }
 
@@ -288,17 +307,60 @@ impl Client {
         self.session().is_some()
     }
 
-    fn keep_session(&self, value: Option<String>) {
-        match value.as_deref().and_then(|v| dpapi::seal(v.as_bytes())) {
+    fn write_session_file(file: Option<&PathBuf>, value: Option<&str>) {
+        let Some(file) = file else {
+            return;
+        };
+        match value.and_then(|v| dpapi::seal(v.as_bytes())) {
             // Sealed to this Windows user, so a copy of the file is no use elsewhere.
             Some(sealed) => {
-                let _ = fs::write(&self.file, sealed);
+                let _ = fs::write(file, sealed);
             }
             None => {
-                let _ = fs::remove_file(&self.file);
+                let _ = fs::remove_file(file);
             }
         }
-        *self.session.lock().unwrap_or_else(|e| e.into_inner()) = value;
+    }
+
+    fn keep_session(&self, value: Option<String>) {
+        let mut slot = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        Self::write_session_file(self.file.as_ref(), value.as_deref());
+        *slot = value;
+    }
+
+    /// Clears the saved session only if it is still the one that sent the request.
+    fn clear_session_if_matches(&self, expected: &str) -> bool {
+        let mut slot = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_deref() == Some(expected) {
+            Self::write_session_file(self.file.as_ref(), None);
+            *slot = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Removes the live session right away and returns a separate client holding that copy.
+    /// Use the returned client to revoke keys and call logout without affecting a newer sign-in.
+    pub fn detach_session(&self) -> Client {
+        let old = {
+            let mut slot = self.session.lock().unwrap_or_else(|e| e.into_inner());
+            let old = slot.take();
+            Self::write_session_file(self.file.as_ref(), None);
+            old
+        };
+        Client {
+            session: Arc::new(Mutex::new(old)),
+            file: None,
+        }
+    }
+
+    /// Returns a separate client carrying a copy of the current session without clearing it.
+    pub fn snapshot_client(&self) -> Client {
+        Client {
+            session: Arc::new(Mutex::new(self.session())),
+            file: None,
+        }
     }
 
     fn send(
@@ -308,8 +370,9 @@ impl Client {
         body: Option<&Value>,
         timeout_secs: u64,
     ) -> Result<ureq::Response> {
+        let sent_session = self.session();
         let mut request = agent(timeout_secs).request(method, &format!("{BASE}{path}"));
-        if let Some(session) = self.session() {
+        if let Some(session) = &sent_session {
             request = request.set("Cookie", &format!("{COOKIE}={session}"));
         }
         let sent = match body {
@@ -320,8 +383,10 @@ impl Client {
             Ok(response) => Ok(response),
             Err(ureq::Error::Status(status, response)) => {
                 let body = response.into_json().unwrap_or(Value::Null);
-                if status == 401 {
-                    self.keep_session(None);
+                if status == 401
+                    && let Some(sent) = sent_session.as_deref()
+                {
+                    self.clear_session_if_matches(sent);
                 }
                 Err(refused(status, &body))
             }
@@ -372,15 +437,25 @@ impl Client {
             .iter()
             .find_map(|c| c.strip_prefix(&prefix))
             .and_then(|c| c.split(';').next())
+            .filter(|s| !s.is_empty())
             .map(str::to_string)
             .ok_or_else(|| ApiError::local("Sign-in didn't return a session. Try a new link."))?;
+        // Verify the account using a temporary client before saving the session cookie.
+        let probe = Client {
+            session: Arc::new(Mutex::new(Some(session.clone()))),
+            file: None,
+        };
+        let me = probe.me()?;
         self.keep_session(Some(session));
-        self.me()
+        Ok(me)
     }
 
     pub fn sign_out(&self) {
-        let _ = self.send("POST", "/auth/logout", None, 15);
-        self.keep_session(None);
+        let old = self.detach_session();
+        if old.has_session() {
+            let _ = old.send("POST", "/auth/logout", None, 15);
+            old.keep_session(None);
+        }
     }
 
     pub fn me(&self) -> Result<Me> {
@@ -636,8 +711,11 @@ impl Client {
     }
 
     pub fn delete_me(&self) -> Result<()> {
+        let sent_session = self.session();
         self.send("DELETE", "/me", None, 30)?;
-        self.keep_session(None);
+        if let Some(sent) = sent_session.as_deref() {
+            self.clear_session_if_matches(sent);
+        }
         Ok(())
     }
 }
@@ -1022,5 +1100,62 @@ mod tests {
         let sealed = dpapi::seal(b"secret").unwrap();
         assert_ne!(sealed, b"secret");
         assert_eq!(dpapi::open(&sealed).unwrap(), b"secret");
+    }
+
+    #[test]
+    fn stale_401_does_not_clear_a_newer_session() {
+        let dir = std::env::temp_dir().join(format!("ekido-session-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let client = Client::new(dir.clone());
+        client.keep_session(Some("old-session".into()));
+        let detached = client.detach_session();
+
+        // Detaching clears the live client and file right away, while keeping the copy for logout.
+        assert!(!client.has_session());
+        assert!(!dir.join("session.bin").exists());
+        assert_eq!(detached.session().as_deref(), Some("old-session"));
+
+        // A newer sign-in happens while the old request or sign-out is still running.
+        client.keep_session(Some("new-session".into()));
+        assert!(!client.clear_session_if_matches("old-session"));
+        assert_eq!(client.session().as_deref(), Some("new-session"));
+        assert!(dir.join("session.bin").exists());
+
+        // Clearing on the detached copy must never affect the live client or the file on disk.
+        assert!(detached.clear_session_if_matches("old-session"));
+        assert!(!detached.has_session());
+        assert_eq!(client.session().as_deref(), Some("new-session"));
+        assert!(dir.join("session.bin").exists());
+
+        // A matching 401 clears the current session and removes the file.
+        assert!(client.clear_session_if_matches("new-session"));
+        assert!(!client.has_session());
+        assert!(!dir.join("session.bin").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn token_from_only_accepts_ekido_hosts_or_bare_tokens() {
+        assert_eq!(token_from("abc123token").as_deref(), Some("abc123token"));
+        assert_eq!(
+            token_from("ekido://login?token=abc123").as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(
+            token_from("https://ekido.xyz/login?token=xyz987&x=1").as_deref(),
+            Some("xyz987")
+        );
+        assert_eq!(
+            token_from("https://app.ekido.xyz/login?token=sub456#frag").as_deref(),
+            Some("sub456")
+        );
+        assert_eq!(token_from("https://evil.example/login?token=steal"), None);
+        assert_eq!(
+            token_from("https://ekido.xyz.evil.example/?token=steal"),
+            None
+        );
+        assert_eq!(token_from("http://ekido.xyz/login?token=insecure"), None);
+        assert_eq!(token_from("foo?token=bar"), None);
     }
 }

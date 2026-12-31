@@ -214,6 +214,7 @@ private fun Join(store: Store, joined: () -> Unit) {
                 if (Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS)
                 WorkService.start(context)
                 joined()
+                Account.of(context).addThisPhone()
             }.onFailure { problem = if (it is Refused && it.code == "INVITE_INVALID") R.string.join_bad else R.string.join_offline }
             busy = false
         }

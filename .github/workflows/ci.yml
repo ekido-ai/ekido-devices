@@ -114,6 +114,33 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Build bulk engine (llama.cpp)
+        run: |
+          cmake -S engine -B engine/build -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build engine/build --config Release --target ekido-engine
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path target\release | Out-Null
+          Copy-Item engine\build\Release\ekido-engine.exe target\release\ekido-engine.exe -Force
+      - name: Run Windows bulk engine on shared comparison pieces
+        run: |
+          $modelUrl = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q8_0.gguf"
+          $expectedSha = "ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e"
+          curl.exe -fsSL --retry 3 -o model.gguf $modelUrl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actualSha = (Get-FileHash -Algorithm SHA256 model.gguf).Hash.ToLowerInvariant()
+          if ($actualSha -ne $expectedSha) {
+            Write-Error "Model SHA-256 mismatch: $actualSha != $expectedSha"
+            exit 1
+          }
+          python engine\test\run_windows.py target\release\ekido-engine.exe model.gguf engine\test\pieces.json windows-answers.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-answers
+          retention-days: 7
+          if-no-files-found: error
+          path: windows/windows-answers.json
       - name: Fetch Satoshi font for packaging (not committed)
         run: |
           & .\get-font.ps1
@@ -122,6 +149,8 @@ jobs:
         env:
           RUSTFLAGS: -C target-feature=+crt-static
         run: |
+          $env:EKIDO_ENGINE_SHA256 = (Get-FileHash -Algorithm SHA256 "target\release\ekido-engine.exe").Hash.ToLowerInvariant()
+          Write-Host "Pinned ekido-engine.exe SHA-256: $env:EKIDO_ENGINE_SHA256"
           cargo build --release --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -148,6 +177,7 @@ jobs:
           if-no-files-found: error
           path: |
             windows/target/release/ekido-windows.exe
+            windows/target/release/ekido-engine.exe
             windows/target/release/Ekido-Setup.exe
 
   android:
@@ -177,6 +207,18 @@ jobs:
           export ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)"
           bash android/build-native.sh
           bash android/get-font.sh
+      - name: Build the speed test for a phone's shell
+        run: |
+          cmake --build android/engine/build --target ekidobench
+          mkdir -p speed-test
+          cp android/engine/build/ekidobench speed-test/
+          "$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)"/toolchains/llvm/prebuilt/*/bin/llvm-strip speed-test/ekidobench
+          (cd speed-test && sha256sum ekidobench | tee ekidobench.sha256)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ekido-speed-test
+          path: speed-test/
+          retention-days: 30
       - name: Build and check the app
         working-directory: android
         run: |
@@ -228,17 +270,53 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ninja-build openjdk-21-jdk-headless
+      - name: Test CPU tuning
+        run: |
+          g++ -std=c++20 -Wall -Wextra -Werror android/engine/test/tune.cpp -o test-tune
+          ./test-tune
       - name: Build the engine
         run: |
           export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64
           cmake -S android/engine -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --target ekidoanswers neuron
+          cmake --build build --target ekidoanswers ekidobench neuron
       - name: Get the model
         run: |
           curl -fsSL --retry 3 -o model.gguf https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q8_0.gguf
           echo "ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e  model.gguf" | sha256sum -c
+      - name: The speed test finds a best setting, with the same answers
+        run: |
+          build/ekidobench sweep model.gguf | tee sweep.txt
+          grep -q "BEST HERE" sweep.txt
+          ! grep -qE "DIFFERENT|failed" sweep.txt
       - name: Compare the answers with llama.cpp's
         run: |
           python3 -m venv venv
           venv/bin/pip install -q numpy==2.3.5 PyYAML==6.0.3 requests==2.32.5 tqdm==4.67.1
           venv/bin/python android/engine/test/check.py model.gguf build build/_deps/llama-src/gguf-py
+      - name: Run phone engine on shared Windows comparison pieces
+        run: |
+          python3 windows/engine/test/run_android.py build/ekidoanswers model.gguf windows/engine/test/pieces.json android-answers.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-answers
+          retention-days: 7
+          if-no-files-found: error
+          path: android-answers.json
+
+  compare-windows-android:
+    name: Compare Windows and Android answers
+    needs: [windows, engine]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: windows-answers
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: android-answers
+      - name: Compare row by row
+        run: python3 windows/engine/test/compare.py windows/engine/test/pieces.json windows-answers.json android-answers.json

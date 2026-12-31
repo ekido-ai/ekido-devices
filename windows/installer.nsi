@@ -9,7 +9,7 @@ SetCompressor /SOLID lzma
 !define MUI_ICON "icons\icon.ico"
 !define MUI_UNICON "icons\icon.ico"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Ekido"
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "Ekido will be removed from this folder. Downloaded kit files and models (~7 GB) in $LOCALAPPDATA\Ekido can be kept or removed on the next step. Your wallet key in your user folder (.ekido\provider.key) is never removed."
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "Ekido will be removed from this folder. Downloaded kit files, models (~7 GB), and your bulk device identity (device.json and device-key.bin) in $LOCALAPPDATA\Ekido can be kept or removed on the next step. Your training wallet key in your user folder (.ekido\provider.key) is never removed."
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
@@ -43,6 +43,7 @@ FunctionEnd
 Section "Ekido"
   SetOutPath "$INSTDIR"
   File "target\release\ekido-windows.exe"
+  File "target\release\ekido-engine.exe"
   CreateDirectory "$INSTDIR\fonts"
   File /oname=fonts\satoshi.ttf "assets\fonts\satoshi.ttf"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -69,6 +70,7 @@ Section "Uninstall"
   Delete "$INSTDIR\fonts\satoshi.ttf"
   RMDir "$INSTDIR\fonts"
   Delete "$INSTDIR\ekido-windows.exe"
+  Delete "$INSTDIR\ekido-engine.exe"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINST_KEY}"
@@ -79,7 +81,7 @@ Section "Uninstall"
   StrCmp "$LOCALAPPDATA" "" skip_data
   IfFileExists "$LOCALAPPDATA\Ekido\*.*" 0 skip_data
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \
-    "Also remove Ekido's downloaded kit, models, and local settings in $LOCALAPPDATA\Ekido (about 7 GB)?$\r$\n$\r$\nYour wallet key in your user folder (.ekido\provider.key) is kept safe and never removed." \
+    "Also remove Ekido's downloaded kit, models, local settings, and bulk device identity (device.json and device-key.bin) in $LOCALAPPDATA\Ekido (about 7 GB)?$\r$\n$\r$\nYour training wallet key in your user folder (.ekido\provider.key) is kept safe and never removed." \
     IDYES remove_data IDNO skip_data
 remove_data:
   RMDir /r "$LOCALAPPDATA\Ekido"
