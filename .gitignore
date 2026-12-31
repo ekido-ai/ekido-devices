@@ -1,7 +1,6 @@
 /target
 /android/native/target
-/windows/src-tauri/target
-/windows/src-tauri/gen
+/windows/target
 /android/.gradle
 /android/local.properties
 /android/**/build
