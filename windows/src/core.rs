@@ -46,6 +46,8 @@ pub struct AppContext {
     active_piece: Arc<Mutex<Option<ActiveBulkPiece>>>,
     /// Cached Windows metered-network check (refreshed off the hot loop).
     unmetered: Arc<Mutex<Option<bool>>>,
+    /// Ensures only one bulk join runs at a time.
+    bulk_joining: Arc<AtomicBool>,
     /// Set on Quit so background loops stop leasing immediately.
     quitting: Arc<AtomicBool>,
 }
@@ -112,6 +114,17 @@ impl AppContext {
                     ..BulkSnapshot::default()
                 }
             }
+            None if bulk::has_registration(&paths.data_dir) => BulkSnapshot {
+                paused: settings.bulk_paused,
+                engine_ready,
+                needs_reregister: true,
+                status: "Saved bulk key could not be unlocked".to_string(),
+                error: Some(
+                    "Saved bulk key could not be unlocked. Register again to get a new device ID."
+                        .to_string(),
+                ),
+                ..BulkSnapshot::default()
+            },
             None => BulkSnapshot {
                 paused: settings.bulk_paused,
                 engine_ready,
@@ -136,6 +149,7 @@ impl AppContext {
             active_engine: ActiveEngine::default(),
             active_piece: Arc::default(),
             unmetered: Arc::new(Mutex::new(None)),
+            bulk_joining: Arc::new(AtomicBool::new(false)),
             quitting: Arc::new(AtomicBool::new(false)),
         })
     }
@@ -357,6 +371,9 @@ impl AppContext {
     }
 
     pub fn reset_bulk_registration(&self) {
+        if self.bulk_joining.load(Ordering::Acquire) {
+            return;
+        }
         self.active_engine.terminate();
         self.active_piece
             .lock()
@@ -383,11 +400,27 @@ impl AppContext {
     }
 
     pub fn join_bulk(&self, invite: &str) -> Result<(), String> {
-        let gpu_name = match &self.state.lock().unwrap_or_else(|e| e.into_inner()).gpu {
-            gpu::GpuStatus::Detected(g) => Some(g.name.clone()),
-            _ => None,
+        let _join_guard = bulk::try_begin_join(&self.bulk_joining)?;
+        let gpu_name = {
+            let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if g.bulk.joined
+                || g.bulk.needs_reregister
+                || bulk::has_registration(&self.paths.data_dir)
+            {
+                return Err(
+                    "This PC already has a bulk registration. Register again to get a new device ID."
+                        .to_string(),
+                );
+            }
+            g.bulk.joining = true;
+            g.bulk.error = None;
+            match &g.gpu {
+                gpu::GpuStatus::Detected(info) => Some(info.name.clone()),
+                _ => None,
+            }
         };
-        match bulk::join_device(&self.paths.data_dir, invite, gpu_name.as_deref()) {
+        let result = bulk::join_device(&self.paths.data_dir, invite, gpu_name.as_deref());
+        match result {
             Ok((meta, maybe_me, client)) => {
                 *self.bulk_client.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some((meta.device_id.clone(), meta.server_url.clone(), client));
@@ -401,6 +434,7 @@ impl AppContext {
                 g.settings.bulk_paused = false;
                 let _ = g.settings.save(&self.paths.settings_file);
                 g.bulk.joined = true;
+                g.bulk.joining = false;
                 g.bulk.device_id = Some(meta.device_id);
                 g.bulk.paused = false;
                 g.bulk.needs_reregister = false;
@@ -420,6 +454,7 @@ impl AppContext {
             }
             Err(err) => {
                 let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.bulk.joining = false;
                 g.bulk.error = Some(err.clone());
                 Err(err)
             }
@@ -1188,26 +1223,33 @@ fn bulk_loop(ctx: AppContext) {
         );
         match result {
             Ok((answers, milliseconds)) => {
-                ctx.active_piece
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take();
-                // Recheck deadline before sending (including after PC sleep/wake).
+                // Recheck deadline and live work rules before sending (including after sleep/wake).
                 if deadline.is_expired() {
+                    ctx.active_piece
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take();
                     let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
                     g.bulk.active_label = None;
                     g.bulk.error = Some("Piece deadline reached before sending.".to_string());
                     continue;
                 }
+                if let Some((msg, reason)) = bulk_block_reason(&ctx) {
+                    release_and_wait(&ctx, reason, Some(msg.to_string()), None, 0);
+                    continue;
+                }
                 let unmetered_now = *ctx.unmetered.lock().unwrap_or_else(|e| e.into_inner());
-                let done_cond = bulk::current_condition(unmetered_now).unwrap_or(
-                    ekido_devices_core::messages::Condition {
-                        charging: true,
-                        unmetered: true,
-                        battery_percent: None,
-                        battery_temp_dc: None,
-                    },
-                );
+                let done_cond = match bulk::current_condition(unmetered_now) {
+                    Ok(cond) => cond,
+                    Err((msg, reason)) => {
+                        release_and_wait(&ctx, reason, Some(msg.to_string()), None, 0);
+                        continue;
+                    }
+                };
+                ctx.active_piece
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
                 let body = ekido_devices_core::messages::PieceResult {
                     lease: piece.lease,
                     answers,

@@ -119,7 +119,7 @@ impl Hub {
             "Deleting…",
             cx,
             |c| c.delete_me(),
-            |this, (), _| this.forget(),
+            |this, (), cx| this.forget(cx),
         );
     }
 
