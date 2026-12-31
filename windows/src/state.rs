@@ -217,7 +217,11 @@ pub fn redact_secrets(input: &str) -> String {
                 "[redacted-token]",
             ),
             (
-                Regex::new(r"(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|token|cookie|authorization)\s*[:=]\s*[^\s,;]+").unwrap(),
+                Regex::new(r#"(?i)\bekido_session\s*=\s*[^\s;,"']+"#).unwrap(),
+                "ekido_session=[redacted]",
+            ),
+            (
+                Regex::new(r#"(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|token|cookie|authorization)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)"#).unwrap(),
                 "$1=[redacted]",
             ),
         ]
@@ -257,6 +261,19 @@ mod tests {
             r"Key is in ~\.ekido"
         );
         assert_eq!(hide_home("unchanged", ""), "unchanged");
+    }
+
+    #[test]
+    fn redacts_bare_session_and_quoted_secrets() {
+        let out = redact_secrets(
+            r#"ekido_session=abc123def456; token="quoted secret value" password='my pass'"#,
+        );
+        assert!(!out.contains("abc123def456"));
+        assert!(!out.contains("quoted secret value"));
+        assert!(!out.contains("my pass"));
+        assert!(out.contains("ekido_session=[redacted]"));
+        assert!(out.contains("token=[redacted]"));
+        assert!(out.contains("password=[redacted]"));
     }
 
     #[test]

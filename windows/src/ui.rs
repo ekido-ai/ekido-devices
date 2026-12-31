@@ -175,6 +175,7 @@ impl Ekido {
     fn check_pending_link(&mut self, cx: &mut Context<Self>) {
         if let Some(raw) = shell::take_pending_link(&self.ctx.paths.data_dir) {
             self.page = Some(Page::Models);
+            self.scroll.set_offset(gpui::Point::default());
             self.hub
                 .update(cx, |hub, cx| hub.sign_in_with_link(raw, cx));
             cx.notify();
@@ -280,6 +281,7 @@ impl Ekido {
                 .child(SharedString::from(tr(label)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.page = page;
+                    this.scroll.set_offset(gpui::Point::default());
                     if let Some(target) = page {
                         this.hub.update(cx, |hub, cx| hub.show(target, cx));
                     }
@@ -407,6 +409,7 @@ impl Ekido {
                     .child(if signed_in { "●" } else { "A" })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = Some(Page::Account);
+                        this.scroll.set_offset(gpui::Point::default());
                         this.hub.update(cx, |hub, cx| hub.show(Page::Account, cx));
                         cx.notify();
                     })),
@@ -500,8 +503,10 @@ impl Ekido {
             }
         } else if earn.kit_update_needed {
             tr("Update kit for ₹ earnings")
-        } else if snap.kit_installed {
+        } else if earn.error.is_some() {
             tr("Couldn't check earnings")
+        } else if snap.kit_installed {
+            tr("Checking earnings…")
         } else {
             tr("Not set up yet")
         };

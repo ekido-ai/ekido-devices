@@ -1269,8 +1269,9 @@ impl BulkClient {
         false
     }
 
-    fn signed_request(
+    fn signed_request_with(
         &self,
+        agent: &ureq::Agent,
         method: &str,
         path: &str,
         device_header: &str,
@@ -1281,8 +1282,7 @@ impl BulkClient {
             .sign(method, path, self.now_secs(), body)
             .map_err(|e| format!("Could not sign request: {e}"))?;
         let url = format!("{}{path}", self.base_url);
-        let req = self
-            .agent
+        let req = agent
             .request(method, &url)
             .set(HEADER_DEVICE, device_header)
             .set(HEADER_TIME, &signed.time.to_string())
@@ -1303,8 +1303,19 @@ impl BulkClient {
         device_header: &str,
         body: &[u8],
     ) -> Result<Result<ureq::Response, (u16, ureq::Response)>, ()> {
+        self.send_with_clock_retry_using(&self.agent, method, path, device_header, body)
+    }
+
+    fn send_with_clock_retry_using(
+        &self,
+        agent: &ureq::Agent,
+        method: &str,
+        path: &str,
+        device_header: &str,
+        body: &[u8],
+    ) -> Result<Result<ureq::Response, (u16, ureq::Response)>, ()> {
         for attempt in 0..2 {
-            let req = match self.signed_request(method, path, device_header, body) {
+            let req = match self.signed_request_with(agent, method, path, device_header, body) {
                 Ok(r) => r,
                 Err(_) => break,
             };
@@ -1334,7 +1345,7 @@ impl BulkClient {
             }
         }
         let req = self
-            .signed_request(method, path, device_header, body)
+            .signed_request_with(agent, method, path, device_header, body)
             .expect("signing failed");
         match if body.is_empty() {
             req.call()
@@ -1415,12 +1426,26 @@ impl BulkClient {
         }
     }
 
+    #[cfg(test)]
     pub fn submit_result(
         &self,
         device_id: &str,
         piece_id: &str,
         result: &PieceResult,
     ) -> SubmitOutcome {
+        self.submit_result_within(device_id, piece_id, result, Duration::from_secs(45))
+    }
+
+    pub fn submit_result_within(
+        &self,
+        device_id: &str,
+        piece_id: &str,
+        result: &PieceResult,
+        max_wait: Duration,
+    ) -> SubmitOutcome {
+        if max_wait.is_zero() {
+            return SubmitOutcome::Expired;
+        }
         if !valid_piece_id(piece_id) {
             return SubmitOutcome::Rejected("Invalid piece id.".to_string());
         }
@@ -1431,8 +1456,23 @@ impl BulkClient {
                 return SubmitOutcome::Rejected(format!("Could not encode piece result: {e}"));
             }
         };
-        match self.send_with_clock_retry("POST", &path, device_id, &body) {
-            Ok(Ok(_resp)) => SubmitOutcome::Accepted,
+        let timeout = max_wait.clamp(Duration::from_secs(1), Duration::from_secs(45));
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(timeout.min(Duration::from_secs(15)))
+            .timeout_read(timeout)
+            .timeout_write(timeout)
+            .build();
+        match self.send_with_clock_retry_using(&agent, "POST", &path, device_id, &body) {
+            Ok(Ok(resp)) => {
+                let text = resp.into_string().unwrap_or_default();
+                if result_is_accepted(&text) {
+                    SubmitOutcome::Accepted
+                } else {
+                    SubmitOutcome::Rejected(
+                        "Server returned an unexpected result response.".to_string(),
+                    )
+                }
+            }
             Ok(Err((429, resp))) => SubmitOutcome::RetryAfter(parse_retry_after(&resp)),
             Ok(Err((409, _))) => SubmitOutcome::Expired,
             Ok(Err((422, resp))) => SubmitOutcome::Rejected(friendly_status_error(422, resp)),
@@ -1455,6 +1495,17 @@ impl BulkClient {
         lease: u32,
         reason: ReleaseReason,
     ) -> ReleaseOutcome {
+        self.release_piece_using(&self.agent, device_id, piece_id, lease, reason)
+    }
+
+    fn release_piece_using(
+        &self,
+        agent: &ureq::Agent,
+        device_id: &str,
+        piece_id: &str,
+        lease: u32,
+        reason: ReleaseReason,
+    ) -> ReleaseOutcome {
         if !valid_piece_id(piece_id) {
             return ReleaseOutcome::Failed("Invalid piece id.".to_string());
         }
@@ -1465,7 +1516,7 @@ impl BulkClient {
                 return ReleaseOutcome::Failed(format!("Could not encode release request: {e}"));
             }
         };
-        match self.send_with_clock_retry("POST", &path, device_id, &body) {
+        match self.send_with_clock_retry_using(agent, "POST", &path, device_id, &body) {
             Ok(Ok(_resp)) => ReleaseOutcome::Done,
             Ok(Err((409, _))) => ReleaseOutcome::Done,
             Ok(Err((429, resp))) => ReleaseOutcome::RetryAfter(parse_retry_after(&resp)),
@@ -1473,6 +1524,29 @@ impl BulkClient {
             Err(_) => ReleaseOutcome::Failed("Could not reach bulk server.".to_string()),
         }
     }
+
+    pub fn release_piece_quick(
+        &self,
+        device_id: &str,
+        piece_id: &str,
+        lease: u32,
+        reason: ReleaseReason,
+    ) -> ReleaseOutcome {
+        let quick = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(3))
+            .timeout_read(Duration::from_secs(3))
+            .timeout_write(Duration::from_secs(3))
+            .build();
+        self.release_piece_using(&quick, device_id, piece_id, lease, reason)
+    }
+}
+
+/// Server returns `{"accepted": true}` when a bulk result is recorded.
+pub fn result_is_accepted(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("accepted").and_then(serde_json::Value::as_bool))
+        == Some(true)
 }
 
 pub fn parse_retry_after(resp: &ureq::Response) -> u64 {
@@ -2149,5 +2223,15 @@ mod tests {
         assert_eq!(me.total.rows, 16);
         assert_eq!(me.total.milli_paise, 4_000);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn result_requires_accepted_true() {
+        assert!(result_is_accepted(r#"{"accepted":true}"#));
+        assert!(result_is_accepted(r#"{"accepted": true, "extra": 1}"#));
+        assert!(!result_is_accepted(r#"{"accepted":false}"#));
+        assert!(!result_is_accepted(r#"{}"#));
+        assert!(!result_is_accepted("ok"));
+        assert!(!result_is_accepted(""));
     }
 }

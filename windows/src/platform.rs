@@ -254,15 +254,33 @@ fn refused(status: u16, body: &Value) -> ApiError {
     }
 }
 
-/// The one-time token in a pasted sign-in link, or the pasted text if it is the token itself.
+/// The one-time token in a pasted sign-in link (only `ekido://` or `https://ekido.xyz` /
+/// `https://*.ekido.xyz`), or the pasted text if it is the bare token itself.
 pub fn token_from(pasted: &str) -> Option<String> {
     let pasted = pasted.trim().trim_matches(['<', '>', '"']);
-    let token = match pasted.split_once("token=") {
-        Some((_, rest)) => rest.split(['&', '#']).next().unwrap_or_default(),
-        None if pasted.contains("://") => return None,
-        None => pasted,
-    };
-    (!token.is_empty() && !token.contains(char::is_whitespace)).then(|| token.to_string())
+    if pasted.contains("://") {
+        let lower = pasted.to_ascii_lowercase();
+        let allowed = if lower.starts_with("ekido://") {
+            true
+        } else if let Some(rest) = lower.strip_prefix("https://") {
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            let host = authority.split(':').next().unwrap_or_default();
+            host == "ekido.xyz" || host.ends_with(".ekido.xyz")
+        } else {
+            false
+        };
+        if !allowed {
+            return None;
+        }
+        let (_, after) = pasted.split_once("token=")?;
+        let token = after.split(['&', '#']).next().unwrap_or_default();
+        return (!token.is_empty() && !token.contains(char::is_whitespace))
+            .then(|| token.to_string());
+    }
+    if pasted.contains("token=") {
+        return None;
+    }
+    (!pasted.is_empty() && !pasted.contains(char::is_whitespace)).then(|| pasted.to_string())
 }
 
 impl Client {
@@ -422,8 +440,14 @@ impl Client {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .ok_or_else(|| ApiError::local("Sign-in didn't return a session. Try a new link."))?;
+        // Verify the account using a temporary client before saving the session cookie.
+        let probe = Client {
+            session: Arc::new(Mutex::new(Some(session.clone()))),
+            file: None,
+        };
+        let me = probe.me()?;
         self.keep_session(Some(session));
-        self.me()
+        Ok(me)
     }
 
     pub fn sign_out(&self) {
@@ -1109,5 +1133,29 @@ mod tests {
         assert!(!client.has_session());
         assert!(!dir.join("session.bin").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn token_from_only_accepts_ekido_hosts_or_bare_tokens() {
+        assert_eq!(token_from("abc123token").as_deref(), Some("abc123token"));
+        assert_eq!(
+            token_from("ekido://login?token=abc123").as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(
+            token_from("https://ekido.xyz/login?token=xyz987&x=1").as_deref(),
+            Some("xyz987")
+        );
+        assert_eq!(
+            token_from("https://app.ekido.xyz/login?token=sub456#frag").as_deref(),
+            Some("sub456")
+        );
+        assert_eq!(token_from("https://evil.example/login?token=steal"), None);
+        assert_eq!(
+            token_from("https://ekido.xyz.evil.example/?token=steal"),
+            None
+        );
+        assert_eq!(token_from("http://ekido.xyz/login?token=insecure"), None);
+        assert_eq!(token_from("foo?token=bar"), None);
     }
 }

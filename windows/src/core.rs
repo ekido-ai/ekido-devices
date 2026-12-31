@@ -361,7 +361,7 @@ impl AppContext {
             && meta.device_id == piece.device_id
             && let Ok(client) = self.cached_bulk_client(&meta)
         {
-            let _ = client.release_piece(
+            let _ = client.release_piece_quick(
                 &piece.device_id,
                 &piece.piece_id,
                 piece.lease,
@@ -945,18 +945,30 @@ fn bulk_loop(ctx: AppContext) {
             }
         };
 
-        // Always try delivering a finished pending result first (within its deadline).
+        // Only send a finished pending result when work is currently allowed and within its deadline.
         if let Some(ref p) = pending {
             if p.device_id != meta.device_id || p.is_expired() {
                 bulk::clear_pending_result(&ctx.paths.pending_result_file());
                 pending = None;
+            } else if let Some((msg, _)) = bulk_block_reason(&ctx) {
+                let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
+                g.bulk.active_label = None;
+                g.bulk.status = msg.to_string();
+                drop(g);
+                sleep_always(&ctx, 2);
+                continue;
             } else {
                 let remaining = p.deadline().remaining();
                 if remaining.is_zero() {
                     bulk::clear_pending_result(&ctx.paths.pending_result_file());
                     pending = None;
                 } else {
-                    match client.submit_result(&p.device_id, &p.piece_id, &p.result) {
+                    match client.submit_result_within(
+                        &p.device_id,
+                        &p.piece_id,
+                        &p.result,
+                        remaining,
+                    ) {
                         SubmitOutcome::Accepted => {
                             let label = p.label.clone();
                             bulk::clear_pending_result(&ctx.paths.pending_result_file());
@@ -1000,7 +1012,7 @@ fn bulk_loop(ctx: AppContext) {
                                 "Too many requests — waiting before trying again.".to_string(),
                             );
                             drop(g);
-                            sleep_interruptible(&ctx, sleep_for);
+                            sleep_always(&ctx, sleep_for);
                             continue;
                         }
                         SubmitOutcome::Retryable(err) => {
@@ -1009,7 +1021,7 @@ fn bulk_loop(ctx: AppContext) {
                             let mut g = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
                             g.bulk.error = Some(err);
                             drop(g);
-                            sleep_interruptible(&ctx, sleep_for);
+                            sleep_always(&ctx, sleep_for);
                             continue;
                         }
                     }
@@ -1096,7 +1108,7 @@ fn bulk_loop(ctx: AppContext) {
                 g.bulk.active_label = None;
                 g.bulk.error = Some("Too many requests — waiting before trying again.".to_string());
                 drop(g);
-                sleep_interruptible(&ctx, wait);
+                sleep_always(&ctx, wait);
                 continue;
             }
             Ok(LeaseOutcome::NotAllowed(msg)) => {
@@ -1104,7 +1116,7 @@ fn bulk_loop(ctx: AppContext) {
                 g.bulk.active_label = None;
                 g.bulk.status = msg;
                 drop(g);
-                sleep_interruptible(&ctx, bulk::BACKOFF_MIN_SECS);
+                sleep_always(&ctx, bulk::BACKOFF_MIN_SECS);
                 continue;
             }
             Err(err) => {
@@ -1113,7 +1125,7 @@ fn bulk_loop(ctx: AppContext) {
                 g.bulk.active_label = None;
                 g.bulk.error = Some(err);
                 drop(g);
-                sleep_interruptible(&ctx, backoff_secs);
+                sleep_always(&ctx, backoff_secs);
                 continue;
             }
         };
@@ -1155,7 +1167,7 @@ fn bulk_loop(ctx: AppContext) {
             }
             let total_wait = wait.max(extra_wait);
             if total_wait > 0 {
-                sleep_interruptible(ctx, total_wait);
+                sleep_always(ctx, total_wait);
             }
         };
 
@@ -1292,7 +1304,17 @@ fn bulk_loop(ctx: AppContext) {
 
 fn sleep_interruptible(ctx: &AppContext, secs: u64) {
     for _ in 0..secs {
-        if bulk_block_reason(ctx).is_some() {
+        if ctx.quitting.load(Ordering::Relaxed) || bulk_block_reason(ctx).is_some() {
+            return;
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Sleeps for `secs` even while paused (stops only on quit) so 429/error retries never spin.
+fn sleep_always(ctx: &AppContext, secs: u64) {
+    for _ in 0..secs {
+        if ctx.quitting.load(Ordering::Relaxed) {
             return;
         }
         thread::sleep(Duration::from_secs(1));

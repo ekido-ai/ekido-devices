@@ -42,7 +42,14 @@ fn main() {
     let ctx = core::AppContext::load().expect("could not find app data directory");
     let crash_log = ctx.paths.data_dir.join("crash.log");
     std::panic::set_hook(Box::new(move |panic| {
-        let _ = std::fs::write(&crash_log, panic.to_string());
+        let loc = panic
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown location".to_string());
+        let _ = std::fs::write(
+            &crash_log,
+            format!("Ekido hit an unexpected error at {loc}.\n"),
+        );
     }));
     core::spawn_supervisor(ctx.clone());
     shell::start_tray(ctx.clone());

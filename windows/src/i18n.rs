@@ -151,6 +151,25 @@ const TABLE: &[(&str, &str)] = &[
     ("Ask the assistant", "सहायक से पूछें"),
     ("No payouts yet", "अभी कोई कमाई नहीं"),
     ("Update kit for ₹ earnings", "₹ कमाई देखने के लिए किट अपडेट करें"),
+    ("Checking earnings…", "कमाई देख रहे हैं…"),
+    ("Bulk engine unavailable", "बल्क इंजन उपलब्ध नहीं है"),
+    (
+        "Saved bulk key could not be unlocked",
+        "सेव की गई बल्क कुंजी खुल नहीं सकी",
+    ),
+    ("Paused — piece returned", "रुका हुआ — काम लौटाया गया"),
+    (
+        "Too many requests — waiting before trying again.",
+        "बहुत ज़्यादा अनुरोध — फिर कोशिश से पहले इंतज़ार कर रहे हैं।",
+    ),
+    (
+        "Piece deadline reached before sending.",
+        "भेजने से पहले काम की समय-सीमा पूरी हो गई।",
+    ),
+    (
+        "The original file will be uploaded as it is, including any personal details.",
+        "मूल फ़ाइल जैसी है वैसी भेजी जाएगी, जिसमें कोई भी निजी जानकारी शामिल हो सकती है।",
+    ),
     ("Account linked", "खाता जुड़ा हुआ है"),
     ("Edit", "बदलें"),
     ("Close", "बंद करें"),

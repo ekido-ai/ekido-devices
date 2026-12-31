@@ -1057,8 +1057,16 @@ impl Hub {
                 );
                 let removed: usize = file.removed.values().sum();
                 say(
-                    format!("{name}: {train} training rows, {test} test rows. {removed} personal details removed on this PC."),
-                    format!("{name}: {train} ट्रेनिंग पंक्तियाँ, {test} टेस्ट पंक्तियाँ। इसी PC पर {removed} निजी जानकारियाँ हटाईं।"),
+                    if self.keep_original {
+                        format!("{name}: {train} training rows, {test} test rows. Original file selected — {removed} personal details will be kept.")
+                    } else {
+                        format!("{name}: {train} training rows, {test} test rows. {removed} personal details removed on this PC.")
+                    },
+                    if self.keep_original {
+                        format!("{name}: {train} ट्रेनिंग पंक्तियाँ, {test} टेस्ट पंक्तियाँ। मूल फ़ाइल चुनी गई — {removed} निजी जानकारियाँ साथ भेजी जाएँगी।")
+                    } else {
+                        format!("{name}: {train} ट्रेनिंग पंक्तियाँ, {test} टेस्ट पंक्तियाँ। इसी PC पर {removed} निजी जानकारियाँ हटाईं।")
+                    },
                 )
             }))
             .children(file.problems.iter().map(|p| alert(p.clone())));
@@ -1098,9 +1106,11 @@ impl Hub {
             .flex_col()
             .gap(px(4.))
             .child(title("What is sent"))
-            .child(small(
-                "Personal details are removed on this PC. Unusual names can be missed, so look through the rows.",
-            ));
+            .child(small(if self.keep_original {
+                "The original file will be uploaded as it is, including any personal details."
+            } else {
+                "Personal details are removed on this PC. Unusual names can be missed, so look through the rows."
+            }));
         if !self.keep_original && !file.removed.is_empty() {
             let kinds: Vec<String> = file
                 .removed
