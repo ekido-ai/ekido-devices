@@ -291,6 +291,7 @@ const TABLE: &[(&str, &str)] = &[
     ),
     ("Joining…", "जुड़ रहा है…"),
     ("Checking the model", "मॉडल की जाँच"),
+    ("Downloading the model", "मॉडल डाउनलोड हो रहा है"),
     ("Answering", "जवाब दे रहा है"),
     ("Sending the answers", "जवाब भेज रहा है"),
     ("Paused — too warm", "रुका हुआ — बहुत गर्म है"),

@@ -284,13 +284,20 @@ impl Worker {
         if self.print {
             println!("{}: {} rows", piece.label, piece.rows.len());
         }
-        self.show("Checking the model");
-        let mut stop = self.stop_check();
-        let answered = bulk::ensure_verified_model(&self.dir, &piece.model, &deadline, &mut stop)
+        let there = bulk::list_cached_models(&self.dir).contains(&piece.model.sha256);
+        self.show(if there {
+            "Checking the model"
+        } else {
+            "Downloading the model"
+        });
+        // Other programs don't stop a download: it needs neither the chip nor the cores, and what is there already would be lost.
+        let stop = self.stop_check(|| false);
+        let answered = bulk::ensure_verified_model(&self.dir, &piece.model, &deadline, stop)
             .and_then(|model| {
                 self.show("Answering");
                 let engine_in_use = ActiveEngine::default();
-                bulk::run_engine(engine, &model, &piece, &deadline, &engine_in_use, &mut stop)
+                let stop = self.stop_check(self.busy);
+                bulk::run_engine(engine, &model, &piece, &deadline, &engine_in_use, stop)
             });
         match answered {
             Ok((answers, milliseconds)) => self.deliver(
@@ -452,7 +459,7 @@ impl Worker {
 
     /// Whether the piece in hand has to be given back. `bulk.rs` asks after every block of the model it reads, and looking at the battery
     /// starts two programs, so that answer is kept for two seconds.
-    fn stop_check(&self) -> impl FnMut() -> Option<ReleaseReason> {
+    fn stop_check(&self, busy: fn() -> bool) -> impl FnMut() -> Option<ReleaseReason> {
         let mut last: Option<(Instant, Option<ReleaseReason>)> = None;
         move || {
             let stopped = {
@@ -469,7 +476,7 @@ impl Worker {
             }
             let reason = match (self.condition)() {
                 // The answers need no network, and without one the piece couldn't be given back.
-                Ok(_) | Err(mac::OFFLINE) => (self.busy)().then_some(BUSY.1),
+                Ok(_) | Err(mac::OFFLINE) => busy().then_some(BUSY.1),
                 Err((_, reason)) => Some(reason),
             };
             last = Some((Instant::now(), reason));
@@ -794,15 +801,26 @@ mod tests {
     #[test]
     fn other_programs_come_first_and_a_lost_network_does_not_stop_the_answering() {
         let mut worker = started("others", vec![fine(80)]);
-        assert_eq!(worker.stop_check()(), None);
+        assert_eq!(worker.stop_check(worker.busy)(), None);
         worker.busy = || true;
         assert_eq!(worker.may_work(), Err(BUSY));
-        assert_eq!(worker.stop_check()(), Some(ReleaseReason::Paused));
+        assert_eq!(
+            worker.stop_check(worker.busy)(),
+            Some(ReleaseReason::Paused)
+        );
+        assert_eq!(worker.stop_check(|| false)(), None, "a download goes on");
         let mut worker = started("others", vec![Err(mac::OFFLINE)]);
         assert_eq!(worker.may_work(), Err(mac::OFFLINE), "no new piece");
-        assert_eq!(worker.stop_check()(), None, "but the one in hand goes on");
+        assert_eq!(
+            worker.stop_check(worker.busy)(),
+            None,
+            "but the one in hand goes on"
+        );
         worker.busy = || true;
-        assert_eq!(worker.stop_check()(), Some(ReleaseReason::Paused));
+        assert_eq!(
+            worker.stop_check(worker.busy)(),
+            Some(ReleaseReason::Paused)
+        );
     }
 
     #[test]
@@ -879,10 +897,16 @@ mod tests {
     fn pausing_and_quitting_give_the_piece_back() {
         let worker = worker("stop");
         worker.now().shown.paused = true;
-        assert_eq!(worker.stop_check()(), Some(ReleaseReason::Paused));
+        assert_eq!(
+            worker.stop_check(worker.busy)(),
+            Some(ReleaseReason::Paused)
+        );
         worker.now().shown.paused = false;
         worker.now().quitting = true;
-        assert_eq!(worker.stop_check()(), Some(ReleaseReason::Paused));
+        assert_eq!(
+            worker.stop_check(worker.busy)(),
+            Some(ReleaseReason::Paused)
+        );
     }
 
     #[test]
